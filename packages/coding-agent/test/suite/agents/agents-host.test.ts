@@ -455,11 +455,11 @@ describe("AgentsHost", () => {
 	describe("depth", () => {
 		const names = (tools: ToolDefinition[]) => tools.map((tool) => tool.name);
 
-		it("gives main the task tool and a first-level child only message_agent by default", async () => {
+		it("gives main the task tool and a first-level child only message_agent and list_agents by default", async () => {
 			const { host, requests, spawn } = setup();
-			expect(names(host.customTools("main", 0))).toEqual(["task", "message_agent"]);
+			expect(names(host.customTools("main", 0))).toEqual(["task", "message_agent", "list_agents"]);
 			await spawn("Alpha");
-			expect(names(requests[0]!.customTools)).toEqual(["message_agent"]);
+			expect(names(requests[0]!.customTools)).toEqual(["message_agent", "list_agents"]);
 		});
 
 		it("refuses a spawn from an agent at the maximum depth", async () => {
@@ -473,10 +473,10 @@ describe("AgentsHost", () => {
 		it("lets agents spawn agents when the depth allows, reporting to the spawning agent", async () => {
 			const { host, children, requests, spawn } = setup({ settings: { maxDepth: 2 } });
 			await spawn("Alpha");
-			expect(names(requests[0]!.customTools)).toEqual(["task", "message_agent"]);
+			expect(names(requests[0]!.customTools)).toEqual(["task", "message_agent", "list_agents"]);
 			await spawn("Grand", { callerId: "Alpha" });
 
-			expect(names(requests[1]!.customTools)).toEqual(["message_agent"]);
+			expect(names(requests[1]!.customTools)).toEqual(["message_agent", "list_agents"]);
 			expect(host.registry.get("Grand")?.parentId).toBe("Alpha");
 			await vi.waitFor(() =>
 				expect(children.get("Alpha")!.prompts.some((p) => p.includes('Agent "Grand" finished'))).toBe(true),
@@ -609,7 +609,42 @@ describe("AgentsHost", () => {
 			await vi.waitFor(() => expect(host.registry.get("Alpha")?.status).toBe("idle"));
 			const tool = host.customTools("main", 0)[1]!;
 			const result = await tool.execute("call", { to: "Alpha", message: "hello" }, undefined, undefined, context);
-			expect(text(result)).toBe("Alpha: delivered; started working on it.");
+			expect(text(result)).toBe("Alpha: delivered; started working on it. End your turn to wait for its report.");
+		});
+
+		it("message_agent reports running status and activity when steering or queuing a busy agent", async () => {
+			const { host, children, spawn } = setup();
+			await spawn("Alpha");
+			const child = children.get("Alpha")!;
+			child.isStreaming = true;
+			child.prompt = async (_text, options) => {
+				options?.preflightResult?.("queued");
+			};
+			child.emit({ type: "agent_start" });
+			child.emit({ type: "tool_execution_start", toolCallId: "t1", toolName: "grep", args: {} });
+			const tool = host.customTools("main", 0)[1]!;
+
+			const steered = await tool.execute(
+				"call-1",
+				{ to: "Alpha", message: "focus on auth" },
+				undefined,
+				undefined,
+				context,
+			);
+			expect(text(steered)).toBe(
+				"Alpha (running: grep): delivered; will see it at its next step. Do not resend—end your turn to wait for its report.",
+			);
+
+			const queued = await tool.execute(
+				"call-2",
+				{ to: "Alpha", message: "then check tests", interrupt: false },
+				undefined,
+				undefined,
+				context,
+			);
+			expect(text(queued)).toBe(
+				"Alpha (running: grep): delivered; queued as a follow-up. Do not resend—end your turn to wait for its report.",
+			);
 		});
 
 		it("message_agent fails as a tool error for an unknown recipient", async () => {

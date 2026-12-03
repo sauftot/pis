@@ -497,6 +497,12 @@ export class RpcClient {
 		return this.getData<{ killed: boolean }>(response).killed;
 	}
 
+	/** Kill every non-aborted subagent. Returns the ids that were killed. */
+	async killAllAgents(): Promise<string[]> {
+		const response = await this.send({ type: "agents_kill_all" });
+		return this.getData<{ killed: string[] }>(response).killed;
+	}
+
 	/** Bring a parked or killed subagent back. */
 	async reviveAgent(agentId: string): Promise<AgentSummary> {
 		const response = await this.send({ type: "agent_revive", agentId });

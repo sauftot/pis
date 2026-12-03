@@ -19,6 +19,7 @@ export type RpcAgentCommand =
 	| { id?: string; type: "agent_send"; to: string; message: string; interrupt?: boolean }
 	| { id?: string; type: "agent_interrupt"; agentId: string }
 	| { id?: string; type: "agent_kill"; agentId: string }
+	| { id?: string; type: "agents_kill_all" }
 	| { id?: string; type: "agent_revive"; agentId: string }
 	| { id?: string; type: "agent_get_messages"; agentId: string }
 	| { id?: string; type: "agents_activity"; agentId?: string; kind?: ActivityQuery["kind"]; limit?: number };
@@ -31,6 +32,7 @@ export const RPC_AGENT_COMMAND_TYPES: readonly RpcAgentCommandType[] = [
 	"agent_send",
 	"agent_interrupt",
 	"agent_kill",
+	"agents_kill_all",
 	"agent_revive",
 	"agent_get_messages",
 	"agents_activity",
@@ -42,6 +44,7 @@ export type RpcAgentResponse =
 	| { id?: string; type: "response"; command: "agent_send"; success: true; data: { receipt: DeliveryReceipt } }
 	| { id?: string; type: "response"; command: "agent_interrupt"; success: true; data: { interrupted: boolean } }
 	| { id?: string; type: "response"; command: "agent_kill"; success: true; data: { killed: boolean } }
+	| { id?: string; type: "response"; command: "agents_kill_all"; success: true; data: { killed: string[] } }
 	| { id?: string; type: "response"; command: "agent_revive"; success: true; data: { agent: AgentSummary } }
 	| { id?: string; type: "response"; command: "agent_get_messages"; success: true; data: { messages: AgentMessage[] } }
 	| { id?: string; type: "response"; command: "agents_activity"; success: true; data: { entries: ActivityEntry[] } };
@@ -97,6 +100,14 @@ export async function handleRpcAgentCommand(
 				command: "agent_kill",
 				success: true,
 				data: { killed: await api.kill(command.agentId) },
+			};
+		case "agents_kill_all":
+			return {
+				id: command.id,
+				type: "response",
+				command: "agents_kill_all",
+				success: true,
+				data: { killed: await api.killAll() },
 			};
 		case "agent_revive": {
 			const agent = await api.revive(command.agentId);

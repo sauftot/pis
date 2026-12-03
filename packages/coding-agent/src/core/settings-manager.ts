@@ -996,6 +996,10 @@ export class SettingsManager {
 		maxConcurrency: number;
 		maxDepth: number;
 		allowedModels: string[] | undefined;
+		subagentSkills: boolean;
+		subagentMcp: boolean;
+		defaultRuntime: "in-process" | "rpc";
+		rpcCommand: string[] | undefined;
 	} {
 		const agents = this.settings.agents;
 		return {
@@ -1004,14 +1008,17 @@ export class SettingsManager {
 			maxConcurrency: agents?.maxConcurrency ?? SETTINGS_DEFAULTS.agents.maxConcurrency,
 			maxDepth: agents?.maxDepth ?? SETTINGS_DEFAULTS.agents.maxDepth,
 			allowedModels: agents?.allowedModels ? [...agents.allowedModels] : undefined,
+			subagentSkills: agents?.subagentSkills ?? SETTINGS_DEFAULTS.agents.subagentSkills,
+			subagentMcp: agents?.subagentMcp ?? SETTINGS_DEFAULTS.agents.subagentMcp,
+			defaultRuntime: agents?.defaultRuntime ?? SETTINGS_DEFAULTS.agents.defaultRuntime,
+			rpcCommand: agents?.rpcCommand ? [...agents.rpcCommand] : undefined,
 		};
 	}
 
 	/** Change one `agents.*` setting in the global settings. `allowedModels` is a list and stays in settings.json. */
-	setAgentsSetting<K extends "enabled" | "idleParkSeconds" | "maxConcurrency" | "maxDepth">(
-		key: K,
-		value: NonNullable<NonNullable<Settings["agents"]>[K]>,
-	): void {
+	setAgentsSetting<
+		K extends "enabled" | "idleParkSeconds" | "maxConcurrency" | "maxDepth" | "subagentSkills" | "subagentMcp",
+	>(key: K, value: NonNullable<NonNullable<Settings["agents"]>[K]>): void {
 		this.globalSettings.agents = { ...this.globalSettings.agents, [key]: value };
 		this.markModified("agents", key);
 		this.save();

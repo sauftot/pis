@@ -244,4 +244,38 @@ describe("agent persistence across a restart", () => {
 		expect(host.restorePersisted()).toBe(0);
 		expect(host.registry.get("Ghost")).toBeUndefined();
 	});
+
+	it("persists usage across a restart and accumulates on revive without double-counting", async () => {
+		const root = newRoot();
+		const first = await boot(root, [[fauxAssistantMessage("alpha first")]], [fauxAssistantMessage("noted")]);
+		await first.host.spawn({
+			callerId: "main",
+			agent: undefined,
+			name: "Alpha",
+			task: "inspect auth",
+			context: undefined,
+			model: undefined,
+		});
+		await vi.waitFor(() => expect(getAssistantTexts(first.main)).toContain("noted"));
+		await vi.waitFor(() => expect(first.host.registry.get("Alpha")?.status).toBe("idle"));
+
+		const usageAfterFirst = first.host.registry.get("Alpha")!.usage;
+		expect(usageAfterFirst.requests).toBe(1);
+		expect(usageAfterFirst.tokens).toBeGreaterThan(0);
+		expect(new AgentStore(join(root, "agents")).read("Alpha")?.usage).toEqual(usageAfterFirst);
+		await first.host.dispose();
+
+		const second = await boot(root, [[fauxAssistantMessage("alpha second")]], [fauxAssistantMessage("noted again")]);
+		expect(second.host.restorePersisted()).toBe(1);
+		expect(second.host.registry.get("Alpha")?.usage).toEqual(usageAfterFirst);
+
+		await second.host.bus.send({ from: "main", to: "Alpha", body: "keep going" });
+		await vi.waitFor(() => expect(getAssistantTexts(second.main)).toContain("noted again"));
+		await vi.waitFor(() => expect(second.host.registry.get("Alpha")?.status).toBe("idle"));
+
+		const usageAfterSecond = second.host.registry.get("Alpha")!.usage;
+		expect(usageAfterSecond.requests).toBe(2);
+		expect(usageAfterSecond.tokens).toBeGreaterThan(usageAfterFirst.tokens);
+		expect(new AgentStore(join(root, "agents")).read("Alpha")?.usage).toEqual(usageAfterSecond);
+	});
 });

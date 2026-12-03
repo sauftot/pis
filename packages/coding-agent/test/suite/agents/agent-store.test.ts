@@ -34,6 +34,41 @@ describe("AgentStore", () => {
 		expect(store.list()).toEqual([meta("Alpha")]);
 	});
 
+	it("round-trips usage and context fill, and ignores malformed usage without dropping the agent", () => {
+		const root = newRoot();
+		const store = new AgentStore(root);
+		const withUsage = meta("Alpha", {
+			usage: {
+				cost: 0.042,
+				tokens: 1500,
+				requests: 2,
+				toolCalls: 3,
+				context: { tokens: 1200, contextWindow: 128_000, percent: 0.9375 },
+			},
+		});
+		store.write(withUsage);
+		expect(store.read("Alpha")).toEqual(withUsage);
+
+		const withNullContext = meta("Beta", {
+			usage: {
+				cost: 0,
+				tokens: 500,
+				requests: 1,
+				toolCalls: 0,
+				context: { tokens: null, contextWindow: 128_000, percent: null },
+			},
+		});
+		store.write(withNullContext);
+		expect(store.read("Beta")).toEqual(withNullContext);
+
+		mkdirSync(join(root, "CorruptUsage"), { recursive: true });
+		writeFileSync(
+			join(root, "CorruptUsage", "meta.json"),
+			JSON.stringify({ ...meta("CorruptUsage"), usage: { cost: "bad" } }),
+		);
+		expect(store.read("CorruptUsage")).toEqual(meta("CorruptUsage"));
+	});
+
 	it("merges updates and leaves a missing agent missing", () => {
 		const store = new AgentStore(newRoot());
 		store.write(meta("Alpha"));

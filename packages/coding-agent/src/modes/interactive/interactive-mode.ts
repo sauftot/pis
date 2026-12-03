@@ -154,7 +154,7 @@ import { ensureTool, type ToolStatus } from "../../utils/tools-manager.ts";
 import { checkForNewPiVersion, type LatestPiRelease } from "../../utils/version-check.ts";
 import { AgentFocusController } from "./agents/agent-focus-controller.ts";
 import { AgentHubComponent } from "./agents/agent-hub.ts";
-import { formatAgentsLine } from "./agents/agents-line.ts";
+import { type AgentsLineLayout, formatAgentsLineWithTargets, hitTestAgentsLine } from "./agents/agents-line.ts";
 import { reportBug } from "./bug-report.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import { AgentMessageComponent } from "./components/agent-message.ts";
@@ -638,6 +638,7 @@ export class InteractiveMode {
 	private unwatchAgents: (() => void) | undefined;
 	/** Reports that reached the main agent while the view was on a subagent, by sender. Cleared on return to main. */
 	private readonly unreadReports = new Map<string, number>();
+	private lastAgentsLineLayout: AgentsLineLayout | undefined;
 
 	// Convenience accessors
 	private get session(): AgentSession {
@@ -715,6 +716,7 @@ export class InteractiveMode {
 		this.footer = new FooterComponent(this.session, this.footerDataProvider);
 		this.footer.setAutoCompactEnabled(this.session.autoCompactionEnabled);
 		this.footer.setAgentsLine((width) => this.renderAgentsLine(width));
+		this.footer.setAgentsLineClick((x) => this.handleAgentsLineClick(x));
 		this.footerContainer = new Container();
 		this.footerContainer.addChild(this.footer);
 
@@ -5205,11 +5207,13 @@ export class InteractiveMode {
 					fullscreenCopyOnSelect: this.settingsManager.getFullscreenCopyOnSelect(),
 					fullscreenWheelScrollLines: this.settingsManager.getFullscreenWheelScrollLines(),
 					warnings: this.settingsManager.getWarnings(),
-					agents: (({ enabled, idleParkMs, maxConcurrency, maxDepth }) => ({
+					agents: (({ enabled, idleParkMs, maxConcurrency, maxDepth, subagentSkills, subagentMcp }) => ({
 						enabled,
 						idleParkSeconds: idleParkMs / 1000,
 						maxConcurrency,
 						maxDepth,
+						subagentSkills,
+						subagentMcp,
 					}))(this.settingsManager.getAgentsSettings()),
 				},
 				{
@@ -5458,25 +5462,108 @@ export class InteractiveMode {
 	}
 
 	/**
-	 * A transcript rebuilt while the session is mid-run lacks the message being written and the working
-	 * indicator, because those arrive only as events. Replay the run's opening events so later updates attach.
+	 * A transcript rebuilt while the session is mid-run lacks the message being written, active tool
+	 * execution state and the working indicator, because those arrive only as events. Replay the run's
+	 * opening events and catch up any in-flight tool calls so later updates attach.
 	 */
 	private catchUpWithRunningSession(): void {
 		if (!this.session.isStreaming) return;
+		// `agent_start` clears `pendingTools`, which would drop components just built by `renderSessionItems`
+		// for tool calls already in flight. Preserve them so live updates and completion attach in place.
+		const rebuiltPendingTools = new Map(this.pendingTools);
 		void this.handleEvent({ type: "agent_start" });
 		void this.handleEvent({ type: "turn_start" });
+		for (const [toolCallId, component] of rebuiltPendingTools) this.pendingTools.set(toolCallId, component);
 		const partial = this.session.agent.state.streamingMessage;
-		if (partial?.role === "assistant") void this.handleEvent({ type: "message_start", message: partial });
+		if (partial?.role === "assistant") {
+			void this.handleEvent({ type: "message_start", message: partial });
+			// `message_start` renders text/thinking only; tool calls in a partial message are added on updates.
+			for (const content of partial.content) {
+				if (content.type === "toolCall" && !this.pendingTools.has(content.id)) {
+					this.addPendingToolComponent(content.name, content.id, content.arguments);
+				}
+			}
+		}
+		// Tool calls already running when we focus need executionStarted (and creation if absent from the rebuild).
+		for (const toolCallId of this.session.agent.state.pendingToolCalls) {
+			let component = this.pendingTools.get(toolCallId);
+			if (!component) {
+				const call = findToolCallInMessages(this.session.messages, toolCallId);
+				if (call) component = this.addPendingToolComponent(call.name, call.id, call.arguments);
+			}
+			if (component) {
+				component.setArgsComplete();
+				component.markExecutionStarted();
+			}
+		}
+	}
+
+	private addPendingToolComponent(toolName: string, toolCallId: string, args: unknown): ToolExecutionComponent {
+		const component = new ToolExecutionComponent(
+			toolName,
+			toolCallId,
+			args,
+			{
+				showImages: this.settingsManager.getShowImages(),
+				imageWidthCells: this.settingsManager.getImageWidthCells(),
+				outputPad: this.outputPad,
+			},
+			this.getRegisteredToolDefinition(toolName),
+			this.ui,
+			this.sessionManager.getCwd(),
+		);
+		component.setExpanded(this.toolOutputExpanded);
+		this.chatContainer.addChild(component);
+		this.pendingTools.set(toolCallId, component);
+		return component;
 	}
 
 	private renderAgentsLine(width: number): string | undefined {
 		const host = getSessionAgentsHost(this.runtimeHost.session);
-		if (!host) return undefined;
-		return formatAgentsLine({
+		if (!host) {
+			this.lastAgentsLineLayout = undefined;
+			return undefined;
+		}
+		this.lastAgentsLineLayout = formatAgentsLineWithTargets({
 			rows: this.rosterRows(host),
 			focusedId: this.agentFocus?.focusedId,
 			width,
 		});
+		return this.lastAgentsLineLayout?.line;
+	}
+
+	private handleAgentsLineClick(x: number): boolean {
+		const action = hitTestAgentsLine(this.lastAgentsLineLayout, x);
+		if (!action) return false;
+		switch (action.type) {
+			case "focus":
+				void this.agentFocus
+					?.focus(action.id)
+					.catch((error: unknown) => this.showError(error instanceof Error ? error.message : String(error)));
+				return true;
+			case "main":
+				this.returnToMainAgent();
+				return true;
+			case "hub":
+				this.showAgentHub();
+				return true;
+			case "next":
+				void this.cycleAgentFocus(1);
+				return true;
+			case "interrupt": {
+				const host = getSessionAgentsHost(this.runtimeHost.session);
+				const focusedId = this.agentFocus?.focusedId;
+				if (host && focusedId) {
+					void this.createAgentActions(host)
+						.interrupt(focusedId)
+						.then(
+							(msg) => this.showStatus(msg),
+							(error: unknown) => this.showError(error instanceof Error ? error.message : String(error)),
+						);
+				}
+				return true;
+			}
+		}
 	}
 
 	/** Redraw when agents change state, so the agents line and an open hub stay current. */
@@ -5542,6 +5629,14 @@ export class InteractiveMode {
 				if (!(await host.lifecycle.kill(id))) throw new Error(`No agent named "${id}".`);
 				return `Killed ${id}. Messaging or reviving it brings it back with its history.`;
 			},
+			killAll: async (): Promise<string> => {
+				const killed = await host.killAll();
+				if (killed.length === 0) return "No active agents to kill.";
+				if (killed.length === 1) {
+					return `Killed ${killed[0]}. Messaging or reviving it brings it back with its history.`;
+				}
+				return `Killed ${killed.length} agents (${killed.join(", ")}). Messaging or reviving one brings it back with its history.`;
+			},
 			revive: async (id: string): Promise<string> => {
 				if (!host.registry.get(id)) throw new Error(`No agent named "${id}".`);
 				if (host.registry.get(id)?.session) return `${id} is already running.`;
@@ -5593,13 +5688,14 @@ export class InteractiveMode {
 		}
 		const [verb, id, ...rest] = args.split(/\s+/).filter(Boolean);
 		const actions = this.createAgentActions(host);
-		const usage = "Usage: /agents [focus <id> | main | kill <id> | revive <id> | interrupt <id> | msg <id> <text>]";
+		const usage =
+			"Usage: /agents [focus <id> | main | kill <id|all> | revive <id> | interrupt <id> | msg <id> <text>]";
 		try {
 			if (verb === undefined || verb === "hub" || verb === "list") this.showAgentHub();
 			else if (verb === "main") this.returnToMainAgent();
 			else if (!id) this.showError(usage);
 			else if (verb === "focus") await this.agentFocus?.focus(id);
-			else if (verb === "kill") this.showStatus(await actions.kill(id));
+			else if (verb === "kill") this.showStatus(id === "all" ? await actions.killAll() : await actions.kill(id));
 			else if (verb === "revive") this.showStatus(await actions.revive(id));
 			else if (verb === "interrupt") this.showStatus(await actions.interrupt(id));
 			else if (verb === "msg" && rest.length > 0) this.showStatus(await actions.message(id, rest.join(" ")));
@@ -7589,4 +7685,18 @@ export class InteractiveMode {
 		}
 		this.unregisterSignalHandlers();
 	}
+}
+
+function findToolCallInMessages(
+	messages: readonly AgentMessage[],
+	toolCallId: string,
+): { id: string; name: string; arguments: Record<string, unknown> } | undefined {
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i];
+		if (!message || message.role !== "assistant") continue;
+		for (const content of message.content) {
+			if (content.type === "toolCall" && content.id === toolCallId) return content;
+		}
+	}
+	return undefined;
 }

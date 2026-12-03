@@ -1,5 +1,11 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { type Component, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import {
+	type Component,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
+	truncateToWidth,
+	visibleWidth,
+} from "@earendil-works/pi-tui";
 import type { AgentSession } from "../../../core/agent-session.ts";
 import { areExperimentalFeaturesEnabled } from "../../../core/experimental.ts";
 import type { ContextUsage } from "../../../core/extensions/types.ts";
@@ -65,6 +71,8 @@ export class FooterComponent implements Component {
 	private footerData: ReadonlyFooterDataProvider;
 	private sessionStats?: SessionStats;
 	private agentsLine: ((width: number) => string | undefined) | undefined;
+	private onAgentsLineClick: ((x: number) => boolean) | undefined;
+	private hasAgentsLine = false;
 
 	constructor(session: AgentSession, footerData: ReadonlyFooterDataProvider) {
 		this.session = session;
@@ -78,6 +86,20 @@ export class FooterComponent implements Component {
 	/** A line shown above the usual footer lines, or none when the provider returns undefined. */
 	setAgentsLine(provider: ((width: number) => string | undefined) | undefined): void {
 		this.agentsLine = provider;
+	}
+
+	/** Optional click handler for column `x` on the agents line (row 0 when shown). Returns whether the click hit a target. */
+	setAgentsLineClick(handler: ((x: number) => boolean) | undefined): void {
+		this.onAgentsLineClick = handler;
+	}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (!this.hasAgentsLine || !this.onAgentsLineClick || event.y !== 0 || event.button !== "left") {
+			return undefined;
+		}
+		if (event.type === "press") return { handled: true, render: false };
+		if (event.type === "click") return this.onAgentsLineClick(event.x) ? { handled: true } : undefined;
+		return undefined;
 	}
 
 	setAutoCompactEnabled(enabled: boolean): void {
@@ -304,6 +326,7 @@ export class FooterComponent implements Component {
 		}
 
 		const agents = this.agentsLine?.(width);
+		this.hasAgentsLine = agents !== undefined;
 		return agents === undefined ? lines : [agents, ...lines];
 	}
 }

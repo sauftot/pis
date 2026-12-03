@@ -141,6 +141,32 @@ describe("AgentsApi", () => {
 			expect(await api.kill("main")).toBe(false);
 		});
 
+		it("kills every active subagent with killAll and exposes usage as plain data", async () => {
+			const { api, children } = setup();
+			await api.spawn({ name: "Alpha", task: "x" });
+			await api.spawn({ name: "Beta", task: "y" });
+			const assistant = fauxAssistantMessage("done");
+			assistant.usage = {
+				input: 300,
+				output: 100,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 400,
+				cost: { input: 0.003, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.005 },
+			};
+			children.get("Alpha")!.emit({ type: "message_end", message: assistant });
+
+			const alpha = api.get("Alpha")!;
+			expect(alpha.usage).toEqual({ cost: 0.005, tokens: 400, requests: 1, toolCalls: 0 });
+			alpha.usage.cost = 999;
+			expect(api.get("Alpha")?.usage.cost).toBe(0.005);
+
+			expect((await api.killAll()).sort()).toEqual(["Alpha", "Beta"]);
+			expect(api.get("Alpha")?.status).toBe("aborted");
+			expect(api.get("Beta")?.status).toBe("aborted");
+			expect(await api.killAll()).toEqual([]);
+		});
+
 		it("revives a parked or killed agent and returns its summary", async () => {
 			const { api, host, children } = setup();
 			await api.spawn({ name: "Alpha", task: "x" });
@@ -310,6 +336,7 @@ describe("disabledAgentsApi", () => {
 			() => disabledAgentsApi.wait("a"),
 			() => disabledAgentsApi.interrupt("a"),
 			() => disabledAgentsApi.kill("a"),
+			() => disabledAgentsApi.killAll(),
 			() => disabledAgentsApi.revive("a"),
 			() => disabledAgentsApi.messages("a"),
 		]) {

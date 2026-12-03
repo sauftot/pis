@@ -1,14 +1,35 @@
 // Directory of every agent in a session tree (the main agent and its subagents), keyed by stable id.
 
 import type {
+	AgentContextUsage,
 	AgentRef,
 	AgentRefExpectation,
 	AgentSessionHandle,
 	AgentStatus,
+	AgentUsage,
 	RegisterInput,
 	RegistryEvent,
 	RegistryListener,
 } from "./agent-types.ts";
+
+export interface AgentUsageDelta {
+	cost?: number;
+	tokens?: number;
+	requests?: number;
+	toolCalls?: number;
+	context?: AgentContextUsage;
+}
+
+export function cloneAgentUsage(usage?: AgentUsage): AgentUsage {
+	if (!usage) return { cost: 0, tokens: 0, requests: 0, toolCalls: 0 };
+	return {
+		cost: usage.cost,
+		tokens: usage.tokens,
+		requests: usage.requests,
+		toolCalls: usage.toolCalls,
+		...(usage.context ? { context: { ...usage.context } } : {}),
+	};
+}
 
 export class AgentRegistry {
 	private readonly refs = new Map<string, AgentRef>();
@@ -30,6 +51,7 @@ export class AgentRegistry {
 			createdAt: input.createdAt ?? now,
 			lastActivity: input.lastActivity ?? now,
 			activity: undefined,
+			usage: cloneAgentUsage(input.usage),
 		};
 		this.refs.set(ref.id, ref);
 		this.emit({ type: "registered", ref });
@@ -44,9 +66,11 @@ export class AgentRegistry {
 		return [...this.refs.values()];
 	}
 
-	/** Agents `id` can address in a broadcast: running or idle, so a broadcast never revives a parked agent. */
+	/** Agents `id` can address in a broadcast: running or idle non-advisor agents, so a broadcast never revives a parked agent or targets a passive advisor. */
 	listVisibleTo(id: string): AgentRef[] {
-		return this.list().filter((ref) => ref.id !== id && (ref.status === "running" || ref.status === "idle"));
+		return this.list().filter(
+			(ref) => ref.id !== id && ref.kind !== "advisor" && (ref.status === "running" || ref.status === "idle"),
+		);
 	}
 
 	/** Set the status when `expected` is still the registered ref. Returns false when it is not. */
@@ -66,6 +90,20 @@ export class AgentRegistry {
 		const ref = this.match(id, expected);
 		if (!ref) return false;
 		ref.activity = activity;
+		ref.lastActivity = Date.now();
+		this.emit({ type: "metadata_changed", ref });
+		return true;
+	}
+
+	/** Add incremental spend/activity counters and optionally refresh context window fill. */
+	addUsage(id: string, delta: AgentUsageDelta, expected?: AgentRefExpectation): boolean {
+		const ref = this.match(id, expected);
+		if (!ref) return false;
+		if (delta.cost) ref.usage.cost += delta.cost;
+		if (delta.tokens) ref.usage.tokens += delta.tokens;
+		if (delta.requests) ref.usage.requests += delta.requests;
+		if (delta.toolCalls) ref.usage.toolCalls += delta.toolCalls;
+		if (delta.context) ref.usage.context = { ...delta.context };
 		ref.lastActivity = Date.now();
 		this.emit({ type: "metadata_changed", ref });
 		return true;
@@ -121,9 +159,25 @@ export class AgentRegistry {
 					break;
 				case "tool_execution_start":
 					this.setActivity(id, event.toolName, ref);
+					if (!event.parentToolCallId) this.addUsage(id, { toolCalls: 1 }, ref);
 					break;
 				case "tool_execution_end":
 					this.setActivity(id, undefined, ref);
+					break;
+				case "message_end":
+					if (event.message.role === "assistant") {
+						const { usage } = event.message;
+						const tokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+						this.addUsage(
+							id,
+							{ cost: usage.cost.total, tokens, requests: 1, context: session.getContextUsage?.() },
+							ref,
+						);
+					} else if (event.message.role === "toolResult" && event.message.usage) {
+						const { usage } = event.message;
+						const tokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+						if (usage.cost.total > 0 || tokens > 0) this.addUsage(id, { cost: usage.cost.total, tokens }, ref);
+					}
 					break;
 				default:
 					break;

@@ -34,6 +34,7 @@ export class AgentBus {
 		if (to === from) return failed(to, "Cannot send a message to yourself.");
 		const ref = this.registry.get(to);
 		if (!ref) return failed(to, `Agent "${to}" not found.`);
+		if (ref.kind === "advisor") return failed(to, `Agent "${to}" is a read-only advisor and cannot be messaged.`);
 
 		const wasStopped = ref.status === "parked" || ref.status === "aborted";
 		let session: AgentSessionHandle;

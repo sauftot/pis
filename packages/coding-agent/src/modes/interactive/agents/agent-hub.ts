@@ -6,6 +6,8 @@ import {
 	type Focusable,
 	getKeybindings,
 	Input,
+	type TuiMouseEvent,
+	type TuiMouseEventResult,
 	truncateToWidth,
 	visibleWidth,
 } from "@earendil-works/pi-tui";
@@ -22,7 +24,7 @@ import {
 } from "../../../core/agents/index.ts";
 import { keyDisplayText } from "../components/keybinding-hints.ts";
 import { theme } from "../theme/theme.ts";
-import { activityRowLines, detailLines, rosterRowLines, wrapHints } from "./agent-hub-rows.ts";
+import { activityRowLines, detailLines, MAX_VISIBLE_ROWS, rosterRowLines, wrapHints } from "./agent-hub-rows.ts";
 
 export interface AgentHubActions {
 	/** Show the agent in the chat view. Rejects with a message fit to show the user. */
@@ -50,6 +52,15 @@ export interface AgentHubDeps {
 type View = "agents" | "activity";
 type Mode = "list" | "message" | "filter";
 type Binding = Parameters<typeof keyDisplayText>[0];
+type RowHit =
+	| { kind: "agent"; id: string }
+	| { kind: "activity"; seq: number; agentId: string }
+	| { kind: "scroll"; delta: -1 | 1 };
+interface TabHit {
+	startX: number;
+	endX: number;
+	view: View;
+}
 
 export class AgentHubComponent implements Component, Focusable {
 	private readonly deps: AgentHubDeps;
@@ -70,6 +81,9 @@ export class AgentHubComponent implements Component, Focusable {
 	private rosterScroll = 0;
 	private activityScroll = 0;
 	private _focused = false;
+	private tabHits: TabHit[] = [];
+	private rowHits = new Map<number, RowHit>();
+	private pressedRowY: number | undefined;
 
 	constructor(deps: AgentHubDeps) {
 		this.deps = deps;
@@ -87,6 +101,69 @@ export class AgentHubComponent implements Component, Focusable {
 	}
 
 	invalidate(): void {}
+
+	handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+		if (this.mode !== "list") return undefined;
+		if (event.type === "wheel" && event.wheelDelta) {
+			this.move(event.wheelDelta < 0 ? -1 : 1);
+			this.deps.requestRender();
+			return { handled: true };
+		}
+		if (event.button !== "left" || (event.type !== "press" && event.type !== "click")) return undefined;
+
+		// Tabs live on row 2 (`stateLine`).
+		if (event.y === 2) {
+			const tab = this.tabHits.find((candidate) => event.x >= candidate.startX && event.x < candidate.endX);
+			if (!tab) return undefined;
+			if (event.type === "click" && this.view !== tab.view) {
+				this.view = tab.view;
+				this.feedback = undefined;
+				this.deps.requestRender();
+			}
+			return { handled: true, focus: true };
+		}
+
+		const hit = this.rowHits.get(event.y);
+		if (!hit) return undefined;
+
+		if (hit.kind === "scroll") {
+			if (event.type === "click") {
+				this.move(hit.delta);
+				this.deps.requestRender();
+			}
+			return { handled: true, focus: true };
+		}
+
+		if (event.type === "press") {
+			this.pressedRowY = event.y;
+			this.feedback = undefined;
+			if (hit.kind === "agent") {
+				this.selectedId = hit.id;
+			} else {
+				const entries = this.activityEntries();
+				this.activitySeq = hit.seq;
+				this.following = hit.seq === entries.at(-1)?.seq;
+			}
+			this.deps.requestRender();
+			return { handled: true, focus: true };
+		}
+
+		if (event.type === "click") {
+			const targetHit = this.pressedRowY !== undefined ? (this.rowHits.get(this.pressedRowY) ?? hit) : hit;
+			this.pressedRowY = undefined;
+			if (targetHit.kind === "agent") {
+				this.selectedId = targetHit.id;
+				this.focusSelected();
+			} else if (targetHit.kind === "activity") {
+				this.activitySeq = targetHit.seq;
+				this.focusSelected();
+			}
+			this.deps.requestRender();
+			return { handled: true };
+		}
+
+		return undefined;
+	}
 
 	handleInput(data: string): void {
 		const keys = getKeybindings();
@@ -129,9 +206,13 @@ export class AgentHubComponent implements Component, Focusable {
 	}
 
 	render(width: number): string[] {
+		this.rowHits.clear();
 		const line = theme.fg("border", "─".repeat(Math.max(1, width)));
 		const lines = [line, this.titleLine(width), this.stateLine(width), ""];
-		lines.push(...(this.view === "agents" ? this.agentsBody(width) : this.activityBody(width)));
+		const bodyStartY = lines.length;
+		lines.push(
+			...(this.view === "agents" ? this.agentsBody(width, bodyStartY) : this.activityBody(width, bodyStartY)),
+		);
 		if (this.feedback) lines.push("", truncateToWidth(` ${this.feedback}`, width, "…"));
 		if (this.mode !== "list") lines.push("", ...this.promptLines(width));
 		lines.push("", ...wrapHints(this.hints(), width), line);
@@ -159,7 +240,17 @@ export class AgentHubComponent implements Component, Focusable {
 		const tab = (name: string, active: boolean) =>
 			active ? theme.bold(theme.fg("accent", `[${name}]`)) : theme.fg("dim", ` ${name} `);
 		const activityCount = this.deps.getActivity().length;
-		const tabs = `${tab("Agents", this.view === "agents")} ${tab(`Activity ${activityCount}`, this.view === "activity")}`;
+		const agentsTab = tab("Agents", this.view === "agents");
+		const activityTab = tab(`Activity ${activityCount}`, this.view === "activity");
+		const agentsStart = 1;
+		const agentsEnd = agentsStart + visibleWidth(agentsTab);
+		const activityStart = agentsEnd + 1;
+		const activityEnd = activityStart + visibleWidth(activityTab);
+		this.tabHits = [
+			{ startX: agentsStart, endX: Math.min(width, agentsEnd), view: "agents" },
+			{ startX: activityStart, endX: Math.min(width, activityEnd), view: "activity" },
+		];
+		const tabs = `${agentsTab} ${activityTab}`;
 		const parts =
 			this.view === "agents"
 				? [this.layout === "tree" ? "tree" : "flat", this.rosterQuery && `filter "${this.rosterQuery}"`]
@@ -173,7 +264,7 @@ export class AgentHubComponent implements Component, Focusable {
 		return truncateToWidth(` ${tabs}  ${theme.fg("dim", "│")}  ${state}`, width, "…");
 	}
 
-	private agentsBody(width: number): string[] {
+	private agentsBody(width: number, startY: number): string[] {
 		const total = this.deps.getRows().length;
 		const rows = this.rosterRows();
 		const selected = this.selectedRow(rows);
@@ -194,12 +285,23 @@ export class AgentHubComponent implements Component, Focusable {
 			scrollTop: this.rosterScroll,
 		});
 		this.rosterScroll = list.scrollTop;
+		let y = startY;
+		if (list.scrollTop > 0) {
+			this.rowHits.set(y++, { kind: "scroll", delta: -1 });
+		}
+		const visibleRows = rows.slice(list.scrollTop, list.scrollTop + MAX_VISIBLE_ROWS);
+		for (const row of visibleRows) {
+			this.rowHits.set(y++, { kind: "agent", id: row.id });
+		}
+		if (rows.length > list.scrollTop + visibleRows.length) {
+			this.rowHits.set(y, { kind: "scroll", delta: 1 });
+		}
 		const lines = list.lines;
 		if (this.detailsOpen && selected) lines.push("", ...detailLines(selected, this.deps.now(), width));
 		return lines;
 	}
 
-	private activityBody(width: number): string[] {
+	private activityBody(width: number, startY: number): string[] {
 		const entries = this.activityEntries();
 		if (entries.length === 0) {
 			const empty =
@@ -209,6 +311,17 @@ export class AgentHubComponent implements Component, Focusable {
 		const selected = this.selectedEntry(entries);
 		const list = activityRowLines({ entries, selectedSeq: selected?.seq, width, scrollTop: this.activityScroll });
 		this.activityScroll = list.scrollTop;
+		let y = startY;
+		if (list.scrollTop > 0) {
+			this.rowHits.set(y++, { kind: "scroll", delta: -1 });
+		}
+		const visibleEntries = entries.slice(list.scrollTop, list.scrollTop + MAX_VISIBLE_ROWS);
+		for (const entry of visibleEntries) {
+			this.rowHits.set(y++, { kind: "activity", seq: entry.seq, agentId: entry.agentId });
+		}
+		if (entries.length > list.scrollTop + visibleEntries.length) {
+			this.rowHits.set(y, { kind: "scroll", delta: 1 });
+		}
 		return list.lines;
 	}
 
@@ -249,18 +362,23 @@ export class AgentHubComponent implements Component, Focusable {
 				closeOrClear,
 			].filter(Boolean);
 		}
-		const hasRows = this.rosterRows().length > 0;
+		const rows = this.rosterRows();
+		const hasRows = rows.length > 0;
+		const selected = this.selectedRow(rows);
+		const isAdvisor = selected?.kind === "advisor";
 		return [
 			select,
 			...(hasRows
-				? [
-						key("tui.select.confirm", "view & steer"),
-						key("app.agents.message", "message"),
-						key("app.agents.interrupt", "interrupt"),
-						key("app.agents.kill", "kill"),
-						key("app.agents.revive", "revive"),
-						key("app.agents.details", "details"),
-					]
+				? isAdvisor
+					? [key("app.agents.details", "details")]
+					: [
+							key("tui.select.confirm", "view & steer"),
+							key("app.agents.message", "message"),
+							key("app.agents.interrupt", "interrupt"),
+							key("app.agents.kill", "kill"),
+							key("app.agents.revive", "revive"),
+							key("app.agents.details", "details"),
+						]
 				: []),
 			key("app.agents.tree", this.layout === "tree" ? "flat list" : "tree"),
 			key("app.agents.filter", "filter"),
@@ -364,7 +482,12 @@ export class AgentHubComponent implements Component, Focusable {
 	}
 
 	private enterMessageMode(): void {
-		if (this.rosterRows().length === 0) return;
+		const row = this.selectedRow(this.rosterRows());
+		if (!row) return;
+		if (row.kind === "advisor") {
+			this.feedback = theme.fg("muted", `${row.id} is a read-only advisor and cannot be messaged.`);
+			return;
+		}
 		this.mode = "message";
 		this.input.setValue("");
 		this.input.focused = this._focused;
@@ -396,14 +519,21 @@ export class AgentHubComponent implements Component, Focusable {
 	/** Run an action on the agent selected in the roster. */
 	private act(action: (id: string) => Promise<string>): void {
 		const row = this.selectedRow(this.rosterRows());
-		if (row) this.run(action(row.id));
+		if (!row) return;
+		if (row.kind === "advisor") {
+			this.feedback = theme.fg("muted", `${row.id} is a read-only advisor.`);
+			return;
+		}
+		this.run(action(row.id));
 	}
 
 	private focusSelected(): void {
-		const id =
-			this.view === "agents"
-				? this.selectedRow(this.rosterRows())?.id
-				: this.selectedEntry(this.activityEntries())?.agentId;
+		const row = this.view === "agents" ? this.selectedRow(this.rosterRows()) : undefined;
+		if (row?.kind === "advisor") {
+			this.feedback = theme.fg("muted", `${row.id} is a read-only advisor; press D for details.`);
+			return;
+		}
+		const id = this.view === "agents" ? row?.id : this.selectedEntry(this.activityEntries())?.agentId;
 		if (!id) return;
 		this.deps.actions.focus(id).then(
 			() => this.deps.actions.close(),

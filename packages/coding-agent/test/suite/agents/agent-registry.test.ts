@@ -1,3 +1,4 @@
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { describe, expect, it } from "vitest";
 import { AgentRegistry, type RegistryEvent } from "../../../src/core/agents/index.ts";
 import { agentSettled, agentStart, createFakeHandle } from "./fake-handle.ts";
@@ -144,5 +145,70 @@ describe("AgentRegistry", () => {
 			session.emit(agentStart);
 			expect(ref.status).toBe("idle");
 		});
+
+		it("accumulates assistant usage, tool calls, tool-result usage and context fill", () => {
+			const { registry } = setup();
+			const session = createFakeHandle();
+			session.contextUsage = { tokens: 12_000, contextWindow: 128_000, percent: 9.375 };
+			const ref = registry.register({ id: "A", displayName: "A", kind: "sub", session });
+			registry.syncSessionStatus("A", session);
+
+			const assistant = fauxAssistantMessage("done");
+			assistant.usage = {
+				input: 1000,
+				output: 250,
+				cacheRead: 500,
+				cacheWrite: 100,
+				totalTokens: 1850,
+				cost: { input: 0.01, output: 0.005, cacheRead: 0.001, cacheWrite: 0.002, total: 0.018 },
+			};
+			session.emit({ type: "message_end", message: assistant });
+			session.emit({ type: "tool_execution_start", toolCallId: "t1", toolName: "read", args: {} });
+			// Nested codemode tool calls do not inflate the top-level tool count.
+			session.emit({
+				type: "tool_execution_start",
+				toolCallId: "t2",
+				parentToolCallId: "t1",
+				toolName: "grep",
+				args: {},
+			});
+			session.emit({
+				type: "message_end",
+				message: {
+					role: "toolResult",
+					toolCallId: "t1",
+					toolName: "read",
+					content: [{ type: "text", text: "ok" }],
+					isError: false,
+					timestamp: 1,
+					usage: {
+						input: 50,
+						output: 0,
+						cacheRead: 0,
+						cacheWrite: 0,
+						totalTokens: 50,
+						cost: { input: 0.002, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.002 },
+					},
+				},
+			});
+
+			expect(ref.usage.cost).toBeCloseTo(0.02, 10);
+			expect(ref.usage).toMatchObject({
+				tokens: 1900,
+				requests: 1,
+				toolCalls: 1,
+				context: { tokens: 12_000, contextWindow: 128_000, percent: 9.375 },
+			});
+		});
+	});
+
+	it("guards addUsage against a replaced ref", () => {
+		const { registry } = setup();
+		const stale = registry.register({ id: "A", displayName: "A", kind: "sub", session: createFakeHandle() });
+		const current = registry.register({ id: "A", displayName: "A", kind: "sub", session: createFakeHandle() });
+		expect(registry.addUsage("A", { cost: 1, tokens: 10, requests: 1 }, stale)).toBe(false);
+		expect(current.usage).toEqual({ cost: 0, tokens: 0, requests: 0, toolCalls: 0 });
+		expect(registry.addUsage("A", { cost: 0.5, tokens: 40, requests: 1 }, current)).toBe(true);
+		expect(current.usage).toEqual({ cost: 0.5, tokens: 40, requests: 1, toolCalls: 0 });
 	});
 });

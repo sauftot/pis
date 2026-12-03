@@ -110,6 +110,8 @@ export interface AgentsMenuSettings {
 	idleParkSeconds: number;
 	maxConcurrency: number;
 	maxDepth: number;
+	subagentSkills: boolean;
+	subagentMcp: boolean;
 }
 
 export interface SettingsCallbacks {
@@ -257,6 +259,20 @@ class AgentsSettingsSubmenu extends Container {
 				currentValue: String(this.state.maxDepth),
 				values: numbers([1, 2, 3], this.state.maxDepth),
 			},
+			{
+				id: "subagent-skills",
+				label: "Subagent skills",
+				description: "Load skills into subagents by default (agent definitions can override)",
+				currentValue: String(this.state.subagentSkills),
+				values: ["true", "false"],
+			},
+			{
+				id: "subagent-mcp",
+				label: "Subagent MCP",
+				description: "Enable configured MCP servers for subagents by default (agent definitions can override)",
+				currentValue: String(this.state.subagentMcp),
+				values: ["true", "false"],
+			},
 		];
 
 		this.settingsList = new SettingsList(
@@ -281,6 +297,14 @@ class AgentsSettingsSubmenu extends Container {
 					case "max-depth":
 						this.state.maxDepth = Number.parseInt(newValue, 10);
 						onChange("maxDepth", this.state.maxDepth);
+						break;
+					case "subagent-skills":
+						this.state.subagentSkills = newValue === "true";
+						onChange("subagentSkills", this.state.subagentSkills);
+						break;
+					case "subagent-mcp":
+						this.state.subagentMcp = newValue === "true";
+						onChange("subagentMcp", this.state.subagentMcp);
 						break;
 				}
 			},

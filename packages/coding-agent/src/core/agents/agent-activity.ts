@@ -40,6 +40,22 @@ export class AgentActivityLog {
 		return entry;
 	}
 
+	/** Seed previously persisted entries without firing live listeners. */
+	hydrate(entries: ReadonlyArray<{ agentId: string; kind: ActivityKind; text: string; at: number }>): void {
+		if (entries.length === 0) return;
+		const sliced = entries.length > this.capacity ? entries.slice(entries.length - this.capacity) : entries;
+		for (const input of sliced) {
+			this.items.push({
+				seq: this.nextSeq++,
+				at: input.at,
+				agentId: input.agentId,
+				kind: input.kind,
+				text: input.text,
+			});
+		}
+		if (this.items.length > this.capacity) this.items = this.items.slice(this.items.length - this.capacity);
+	}
+
 	/** Oldest first. */
 	entries(): readonly ActivityEntry[] {
 		return this.items;

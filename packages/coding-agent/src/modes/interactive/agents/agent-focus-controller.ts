@@ -56,7 +56,10 @@ export class AgentFocusController {
 		const host = this.context.getHost();
 		if (!host) throw new Error("Agents are not enabled. Set agents.enabled to true in settings.");
 		const ref = host.registry.get(id);
-		if (!ref || ref.kind !== "sub") throw new Error(`No agent named "${id}". Open the agent hub to see the agents.`);
+		if (!ref || ref.kind === "main") throw new Error(`No agent named "${id}". Open the agent hub to see the agents.`);
+		if (ref.kind === "advisor") {
+			throw new Error(`Agent "${id}" is a read-only advisor and cannot be focused or steered.`);
+		}
 		if (this.target?.id === id) return;
 
 		const request = ++this.requestSeq;
@@ -64,7 +67,10 @@ export class AgentFocusController {
 		const handle = await host.lifecycle.ensureLive(id);
 		if (request !== this.requestSeq) return;
 		const session = this.context.asViewSession(handle);
-		if (!session) throw new Error(`Agent "${id}" cannot be viewed from here.`);
+		if (!session)
+			throw new Error(
+				`Agent "${id}" cannot be viewed from here (for RPC agents, use Message or Details in the hub).`,
+			);
 
 		this.detach();
 		// Pinned from the same tick as the revive, so the idle timer cannot park it while it is on screen.
@@ -94,7 +100,7 @@ export class AgentFocusController {
 		const stops = [
 			MAIN_AGENT_ID,
 			...buildRoster(host.registry, (id) => host.describe(id))
-				.filter((row) => row.status !== "aborted")
+				.filter((row) => row.status !== "aborted" && row.kind !== "advisor")
 				.map((row) => row.id),
 		];
 		if (stops.length === 1) {

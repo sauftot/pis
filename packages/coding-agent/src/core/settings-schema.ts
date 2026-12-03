@@ -102,6 +102,32 @@ const AgentsSettingsSchema = Type.Object({
 				"Models the task tool's model field may choose, as model patterns such as haiku or anthropic/claude-haiku-4-5. Unset allows any authenticated model. An empty list allows none.",
 		}),
 	),
+	subagentSkills: Type.Optional(
+		Type.Boolean({
+			description: "Load skills into subagents by default. Individual agent definitions can override this.",
+			default: SETTINGS_DEFAULTS.agents.subagentSkills,
+		}),
+	),
+	subagentMcp: Type.Optional(
+		Type.Boolean({
+			description:
+				"Enable configured MCP servers for subagents by default. Individual agent definitions can override this.",
+			default: SETTINGS_DEFAULTS.agents.subagentMcp,
+		}),
+	),
+	defaultRuntime: Type.Optional(
+		Type.Union([Type.Literal("in-process"), Type.Literal("rpc")], {
+			description:
+				'Default subagent execution runtime: "in-process" (fast, focusable) or "rpc" (subprocess/remote isolation).',
+			default: SETTINGS_DEFAULTS.agents.defaultRuntime,
+		}),
+	),
+	rpcCommand: Type.Optional(
+		Type.Array(Type.String(), {
+			description:
+				'Optional command prefix used to launch RPC subagents (for example ["ssh", "devbox", "pis"]). Defaults to the local pis CLI.',
+		}),
+	),
 });
 
 const TerminalSettingsSchema = Type.Object({

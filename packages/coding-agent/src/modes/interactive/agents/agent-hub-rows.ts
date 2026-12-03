@@ -4,10 +4,13 @@ import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import {
 	type ActivityEntry,
 	type ActivityKind,
+	type AgentContextUsage,
+	type AgentUsage,
 	formatAge,
 	type RosterRow,
-	statusGlyph,
+	rowGlyph,
 } from "../../../core/agents/index.ts";
+import { formatTokens } from "../components/footer.ts";
 import { theme } from "../theme/theme.ts";
 import { colored } from "./agents-line.ts";
 
@@ -32,17 +35,23 @@ export function rosterRowLines(input: {
 	const { rows, selectedId, focusedId, now, width } = input;
 	const idWidth = Math.min(22, Math.max(...rows.map((row) => row.depth * 2 + row.id.length)));
 	const typeWidth = Math.min(10, Math.max(...rows.map((row) => (row.agent ?? "").length)));
-	const render = (row: RosterRow): string => {
+	const usageLabels = rows.map((row) => formatCompactUsage(row.usage));
+	const usageWidth = Math.max(0, ...usageLabels.map((label) => label.length));
+	const render = (row: RosterRow, index: number): string => {
 		const isSelected = row.id === selectedId;
+		const isAdvisor = row.kind === "advisor";
 		const name = `${"  ".repeat(row.depth)}${row.id}`;
 		const text = oneLine(row.activity ?? row.task ?? "");
+		const glyph = isAdvisor ? theme.fg("accent", rowGlyph(row)) : colored(row.status, rowGlyph(row));
+		const statusLabel = isAdvisor ? theme.fg("dim", pad("advisor", 7)) : colored(row.status, pad(row.status, 7));
 		const cells = [
 			isSelected ? theme.fg("accent", "▸") : " ",
-			colored(row.status, statusGlyph(row.status)),
+			glyph,
 			isSelected ? theme.bold(theme.fg("accent", pad(name, idWidth))) : pad(name, idWidth),
-			theme.fg("dim", pad(row.agent ?? "", typeWidth)),
-			colored(row.status, pad(row.status, 7)),
+			theme.fg("dim", pad(row.agent ?? (isAdvisor ? "advisor" : ""), typeWidth)),
+			statusLabel,
 			theme.fg("dim", pad(formatAge(now - row.lastActivity), 4, "right")),
+			...(usageWidth > 0 ? [theme.fg("dim", pad(usageLabels[index] ?? "", usageWidth, "right"))] : []),
 			// A report for main that the user has not seen because the view was elsewhere.
 			(row.unread ?? 0) > 0 ? theme.fg("warning", pad(`✉${row.unread}`, 3)) : "   ",
 			row.activity ? theme.fg("warning", text) : theme.fg("muted", text),
@@ -88,13 +97,18 @@ export function activityRowLines(input: {
 export function detailLines(row: RosterRow, now: number, width: number): string[] {
 	const label = (name: string) => theme.fg("dim", name.padEnd(11));
 	const lines = [
-		` ${theme.bold(row.id)} ${theme.fg("dim", `· ${row.agent ?? "agent"} · ${row.status}`)}`,
+		` ${theme.bold(row.id)} ${theme.fg("dim", `· ${row.agent ?? "agent"} · ${row.kind === "advisor" ? "advisor (read-only)" : row.status}`)}`,
 		...wrapPlain(row.task ?? "(no task recorded)", Math.max(10, width - 14), MAX_TASK_LINES).map(
 			(text, i) => ` ${i === 0 ? label("task") : label("")}${text}`,
 		),
 		` ${label("doing")}${row.activity ?? (row.status === "running" ? "thinking" : "nothing right now")}`,
+		...(row.usage ? [` ${label("usage")}${formatUsageDetails(row.usage)}`] : []),
+		...(row.usage?.context ? [` ${label("context")}${formatContextDetails(row.usage.context)}`] : []),
 		` ${label("parent")}${row.parentId ?? "main"}`,
+		...(row.runtime === "rpc" ? [` ${label("runtime")}rpc (subprocess / remote)`] : []),
+		...(row.worktree ? [` ${label("worktree")}${row.worktree.branch} (${row.worktree.path})`] : []),
 		` ${label("started")}${formatAge(now - row.createdAt)} ago`,
+		...(row.outputFile ? [` ${label("output")}${row.outputFile}`] : []),
 		` ${label("transcript")}${row.sessionFile ?? "not saved (session is not persisted)"}`,
 	];
 	return lines.map((line) => truncateToWidth(line, width, "…"));
@@ -139,18 +153,47 @@ function windowed<T>(
 	items: readonly T[],
 	selectedIndex: number,
 	scrollTop: number,
-	render: (item: T) => string,
+	render: (item: T, index: number) => string,
 ): WindowedList {
 	const index = Math.max(0, selectedIndex);
 	let top = Math.min(scrollTop, Math.max(0, items.length - MAX_VISIBLE_ROWS));
 	if (index < top) top = index;
 	if (index >= top + MAX_VISIBLE_ROWS) top = index - MAX_VISIBLE_ROWS + 1;
 	const visible = items.slice(top, top + MAX_VISIBLE_ROWS);
-	const lines = visible.map(render);
+	const lines = visible.map((item, offset) => render(item, top + offset));
 	if (top > 0) lines.unshift(theme.fg("dim", ` ↑ ${top} more`));
 	const below = items.length - top - visible.length;
 	if (below > 0) lines.push(theme.fg("dim", ` ↓ ${below} more`));
 	return { lines, scrollTop: top };
+}
+
+function formatCost(cost: number): string {
+	return cost < 0.001 ? "<$0.001" : `$${cost.toFixed(3)}`;
+}
+
+function formatCompactUsage(usage: AgentUsage | undefined): string {
+	if (!usage) return "";
+	if (usage.cost > 0) return formatCost(usage.cost);
+	if (usage.tokens > 0) return `${formatTokens(usage.tokens)}t`;
+	return "";
+}
+
+function formatUsageDetails(usage: AgentUsage): string {
+	const parts: string[] = [];
+	if (usage.cost > 0) parts.push(formatCost(usage.cost));
+	if (usage.tokens > 0) parts.push(`${formatTokens(usage.tokens)} tokens`);
+	if (usage.requests > 0) parts.push(`${usage.requests} req`);
+	if (usage.toolCalls > 0) parts.push(`${usage.toolCalls} ${usage.toolCalls === 1 ? "tool" : "tools"}`);
+	return parts.length > 0 ? parts.join(" · ") : "none yet";
+}
+
+function formatContextDetails(context: AgentContextUsage): string {
+	const window = formatTokens(context.contextWindow);
+	if (context.percent === null || context.tokens === null) return `? / ${window}`;
+	const text = `${context.percent.toFixed(1)}% (${formatTokens(context.tokens)} / ${window})`;
+	if (context.percent > 90) return theme.fg("error", text);
+	if (context.percent > 70) return theme.fg("warning", text);
+	return text;
 }
 
 export function pad(text: string, width: number, align: "left" | "right" = "left"): string {

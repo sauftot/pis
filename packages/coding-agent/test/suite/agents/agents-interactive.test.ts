@@ -1,6 +1,8 @@
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/compat";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
+import type { AgentSession } from "../../../src/core/agent-session.ts";
+import { getSessionAgentsHost } from "../../../src/core/agents/index.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../../src/utils/ansi.ts";
@@ -41,12 +43,32 @@ describe("agents in the interactive UI", () => {
 			const lastText = last ? getMessageText(last) : "";
 			const firstUser = getMessageText(context.messages.find((m) => m.role === "user") ?? { content: "" });
 			if (firstUser.includes('You are agent "Scout"')) {
+				if (last?.role === "toolResult") return fauxAssistantMessage("scout got probe");
+				if (lastText.includes("probe:")) {
+					return fauxAssistantMessage(fauxToolCall("message_agent", { to: "main", message: "auth-flow" }), {
+						stopReason: "toolUse",
+					});
+				}
 				if (lastText.includes("long:")) return fauxAssistantMessage(`alpha ${"word ".repeat(300)}omega`);
 				return fauxAssistantMessage(lastText.includes("steer:") ? `scout obeys: ${lastText}` : "scout ready");
 			}
+			if (firstUser.includes('You are agent "Wren"')) return fauxAssistantMessage("wren ready");
 			if (last?.role === "user" && lastText.includes('Agent "Scout" finished'))
 				return fauxAssistantMessage("main noted scout");
+			if (last?.role === "user" && lastText.includes('Agent "Wren" finished'))
+				return fauxAssistantMessage("main noted wren");
 			if (last?.role === "toolResult") return fauxAssistantMessage("main spawned it");
+			if (lastText.includes("delegate-two")) {
+				return fauxAssistantMessage(
+					fauxToolCall("task", {
+						tasks: [
+							{ name: "Scout", task: "scout the repo" },
+							{ name: "Wren", task: "check billing" },
+						],
+					}),
+					{ stopReason: "toolUse" },
+				);
+			}
 			if (lastText.includes("delegate")) {
 				return fauxAssistantMessage(fauxToolCall("task", { tasks: [{ name: "Scout", task: "scout the repo" }] }), {
 					stopReason: "toolUse",
@@ -358,6 +380,78 @@ describe("agents in the interactive UI", () => {
 		await waitForNoScreen("▶ viewing Scout");
 		await waitForScreen("Killed Scout");
 		await waitForScreen("✕ Scout");
+	});
+
+	it("kills every active agent with /agents kill all and returns to main if one was viewed", async () => {
+		const { press, type, waitForScreen, waitForNoScreen } = await start();
+		type("delegate-two");
+		await waitForScreen("agents ○ Scout");
+		await waitForScreen("○ Wren");
+
+		press(ALT_NEXT);
+		await waitForScreen("▶ viewing Scout");
+		type("/agents kill all");
+		await waitForNoScreen("▶ viewing Scout");
+		await waitForScreen("Killed 2 agents");
+		await waitForScreen("✕ Scout");
+		await waitForScreen("✕ Wren");
+
+		type("/agents kill all");
+		await waitForScreen("No active agents to kill.");
+	});
+
+	it("shows an in-flight tool call immediately when focusing a busy subagent and updates it on completion", async () => {
+		const { press, waitForScreen, screen, booted } = await startWithScout();
+		const host = getSessionAgentsHost(booted.runtime.session)!;
+		const scoutSession = host.registry.get("Scout")!.session as AgentSession;
+
+		let markStarted: (() => void) | undefined;
+		let releaseTool: (() => void) | undefined;
+		const toolStarted = new Promise<void>((resolve) => {
+			markStarted = resolve;
+		});
+		const toolDone = new Promise<void>((resolve) => {
+			releaseTool = resolve;
+		});
+
+		const tool = scoutSession.agent.state.tools.find((candidate) => candidate.name === "message_agent")!;
+		vi.spyOn(tool, "execute").mockImplementation(async () => {
+			markStarted?.();
+			await toolDone;
+			return { content: [{ type: "text", text: "probe-result-ok" }], details: {} };
+		});
+
+		// Trigger the tool call while main is still on screen.
+		await host.bus.send({ from: "main", to: "Scout", body: "probe: run tool" });
+		await toolStarted;
+
+		// Focus Scout while message_agent is actively executing.
+		press(ALT_NEXT);
+		await waitForScreen("▶ viewing Scout (running)");
+		await waitForScreen("message_agent");
+		const midRun = await screen();
+		expect(midRun).toContain("auth-flow");
+		expect(midRun).not.toContain("probe-result-ok");
+
+		releaseTool?.();
+		await waitForScreen("probe-result-ok");
+		await waitForScreen("scout got probe");
+		await waitForScreen("▶ viewing Scout (idle)");
+		const finished = await screen();
+		expect(midRun.match(/auth-flow/g)?.length).toBe(1);
+		expect(finished.match(/auth-flow/g)?.length).toBe(1);
+		expect(finished.match(/probe-result-ok/g)?.length).toBe(1);
+	});
+
+	it("shows recorded usage and context fill in the hub details inspector", async () => {
+		const { press, waitForScreen, screen } = await startWithScout();
+		press(ALT_A);
+		await waitForScreen("Agent hub 1 agent,");
+		press("d");
+		await waitForScreen("usage");
+		const out = await screen();
+		expect(out).toMatch(/usage\s+.*tokens · 1 req/);
+		expect(out).toMatch(/context\s+.*\/ 128k/);
 	});
 
 	it("explains how to enable agents when they are off", async () => {

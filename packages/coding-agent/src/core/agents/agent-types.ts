@@ -9,13 +9,31 @@ export const MAIN_AGENT_ID = "main";
 /** Lifecycle state of an agent. `parked` and `aborted` agents have no live session but can be revived. */
 export type AgentStatus = "running" | "idle" | "parked" | "aborted";
 
-export type AgentKind = "main" | "sub";
+export type AgentKind = "main" | "sub" | "advisor";
+
+/** Last known context window usage of an agent's session. */
+export interface AgentContextUsage {
+	tokens: number | null;
+	contextWindow: number;
+	percent: number | null;
+}
+
+/** Cumulative spend and activity counters for an agent across its lifetime (including across park and revive). */
+export interface AgentUsage {
+	cost: number;
+	tokens: number;
+	requests: number;
+	toolCalls: number;
+	/** Context window fill of the agent's session, when known. */
+	context?: AgentContextUsage;
+}
 
 /** The part of AgentSession the agent layer uses; AgentSession satisfies it structurally. */
 export interface AgentSessionHandle {
 	readonly isStreaming: boolean;
 	readonly sessionFile: string | undefined;
 	readonly messages: readonly AgentMessage[];
+	getContextUsage?(): AgentContextUsage | undefined;
 	subscribe(listener: (event: AgentSessionEvent) => void): () => void;
 	prompt(text: string, options?: PromptOptions): Promise<void>;
 	abort(): Promise<void>;
@@ -38,6 +56,8 @@ export interface AgentRef {
 	lastActivity: number;
 	/** Short gist of the current tool call, for rosters. Display only. */
 	activity: string | undefined;
+	/** Cumulative token, cost and tool counters for this agent. */
+	usage: AgentUsage;
 }
 
 /** A ref, or the session currently attached to it, used to guard a mutation against a replaced ref. */
@@ -53,6 +73,7 @@ export interface RegisterInput {
 	status?: AgentStatus;
 	createdAt?: number;
 	lastActivity?: number;
+	usage?: AgentUsage;
 }
 
 export type RegistryEvent =

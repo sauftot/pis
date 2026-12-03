@@ -1325,14 +1325,26 @@ The session's subagents, as the main agent sees them. Requires `agents.enabled`;
 const agents = ctx.agents;
 agents.list();                                   // AgentSummary[], oldest first (plain data, JSON-safe)
 agents.get("Scout");                             // AgentSummary | undefined
-const { id } = await agents.spawn({ name: "Scout", task: "map src/auth", agent: "scout", model: "haiku" });
+const { id } = await agents.spawn({
+  name: "Scout",
+  task: "map src/auth",
+  agent: "scout",
+  model: "haiku",
+  isolation: "worktree",   // optional git worktree isolation
+  skills: true,            // optional skills access (boolean | string[])
+  mcp: ["docs"],           // optional isolated MCP access (boolean | string[])
+  runtime: "in-process",   // optional "in-process" | "rpc"
+});
 await agents.send(id, "ignore the legacy module", { interrupt: true });   // DeliveryReceipt; revives a parked agent
 const outcome = await agents.wait(id, { signal });   // RunOutcome: finished | failed | interrupted | killed | released
 await agents.interrupt(id);                      // abort the current run, keep context
 await agents.kill(id);                           // release the session; revivable
+await agents.killAll();                          // kill every active subagent; returns killed ids
 await agents.revive(id);                         // AgentSummary
 await agents.messages(id);                       // AgentMessage[]; reads the saved transcript if parked
 agents.activity({ agentId: id, kind: "tools", limit: 20 });
+agents.registerAdvisor({ id: "advisor:review", description: "Review notes", sessionFile }); // passive read-only row
+agents.unregisterAdvisor("advisor:review");
 const stop = agents.onChange((event) => {});     // registered | status_changed | updated | removed | activity
 ```
 

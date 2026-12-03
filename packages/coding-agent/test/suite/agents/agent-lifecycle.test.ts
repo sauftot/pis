@@ -296,5 +296,30 @@ describe("AgentLifecycle", () => {
 			expect(a.session.disposed && b.session.disposed).toBe(true);
 			expect(registry.list()).toEqual([]);
 		});
+
+		it("killAll kills every non-aborted managed agent, skips already killed ones, and never touches main", async () => {
+			const { registry, spawn, lifecycle } = setup();
+			const main = createFakeHandle();
+			registry.register({ id: "main", displayName: "main", kind: "main", session: main });
+			const a = spawn("A");
+			a.session.emit(agentStart);
+			const b = spawn("B");
+			const c = spawn("C");
+			lifecycle.park("C");
+			const d = spawn("D");
+			await lifecycle.kill("D");
+
+			const killed = await lifecycle.killAll();
+			expect(killed.sort()).toEqual(["A", "B", "C"]);
+			expect(a.ref.status).toBe("aborted");
+			expect(b.ref.status).toBe("aborted");
+			expect(c.ref.status).toBe("aborted");
+			expect(d.ref.status).toBe("aborted");
+			expect(a.session.aborted && a.session.disposed).toBe(true);
+			expect(b.session.disposed).toBe(true);
+			expect(registry.get("main")?.status).toBe("idle");
+			expect(main.disposed).toBe(false);
+			expect(await lifecycle.killAll()).toEqual([]);
+		});
 	});
 });

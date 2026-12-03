@@ -22,6 +22,7 @@ export function createSessionAgents(services: AgentSessionServices, sessionManag
 	let definitions: AgentDefinition[] | undefined;
 
 	const host = new AgentsHost({
+		cwd: services.cwd,
 		store: new AgentStore(agentsRoot(sessionManager.getSessionFile())),
 		definitions: () => {
 			definitions ??= discoverAgentDefinitions({

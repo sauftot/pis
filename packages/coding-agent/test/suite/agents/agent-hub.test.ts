@@ -97,6 +97,18 @@ describe("AgentHubComponent", () => {
 			expect(lines.find((l) => l.includes("Wren"))).not.toContain("✉");
 		});
 
+		it("shows compact cost or token usage in the roster once any agent has spend", () => {
+			const { text } = setup([
+				row("Scout", { usage: { cost: 0.042, tokens: 12_400, requests: 3, toolCalls: 5 } }),
+				row("Wren", { usage: { cost: 0, tokens: 1_500, requests: 1, toolCalls: 0 } }),
+				row("Tiny", { usage: { cost: 0.0004, tokens: 200, requests: 1, toolCalls: 0 } }),
+			]);
+			const lines = text().split("\n");
+			expect(lines.find((l) => l.includes("Scout"))).toContain("$0.042");
+			expect(lines.find((l) => l.includes("Wren"))).toContain("1.5kt");
+			expect(lines.find((l) => l.includes("Tiny"))).toContain("<$0.001");
+		});
+
 		it("indents subagents under their parent", () => {
 			const { text } = setup([row("A"), row("A1", { depth: 1, parentId: "A" })]);
 			const lines = text().split("\n");
@@ -182,6 +194,38 @@ describe("AgentHubComponent", () => {
 			const { hub, text } = setup([row("A", { sessionFile: null })]);
 			hub.handleInput("d");
 			expect(text()).toContain("not saved");
+		});
+
+		it("shows usage breakdown and context window fill in the details inspector", () => {
+			const { hub, text } = setup([
+				row("Scout", {
+					usage: {
+						cost: 0.042,
+						tokens: 12_400,
+						requests: 3,
+						toolCalls: 5,
+						context: { tokens: 54_000, contextWindow: 128_000, percent: 42.2 },
+					},
+				}),
+				row("Fresh", {
+					usage: {
+						cost: 0,
+						tokens: 0,
+						requests: 0,
+						toolCalls: 0,
+						context: { tokens: null, contextWindow: 128_000, percent: null },
+					},
+				}),
+			]);
+			hub.handleInput("d");
+			const first = text();
+			expect(first).toContain("$0.042 · 12k tokens · 3 req · 5 tools");
+			expect(first).toContain("42.2% (54k / 128k)");
+
+			hub.handleInput(DOWN);
+			const second = text();
+			expect(second).toContain("none yet");
+			expect(second).toContain("? / 128k");
 		});
 	});
 

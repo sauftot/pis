@@ -3,8 +3,12 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseFrontmatter } from "../../utils/frontmatter.ts";
+import type { AgentIsolationMode } from "./agent-worktree.ts";
+import type { AgentRuntimeMode } from "./rpc-agent-session.ts";
 
 export type AgentDefinitionSource = "builtin" | "user" | "project";
+
+export type AgentCapabilitySetting = boolean | string[];
 
 export interface AgentDefinition {
 	name: string;
@@ -13,6 +17,14 @@ export interface AgentDefinition {
 	tools: string[] | undefined;
 	/** Model pattern, as accepted by `--model`. Undefined means the parent's model. */
 	model: string | undefined;
+	/** Optional filesystem isolation mode (e.g. `worktree`). */
+	isolation?: AgentIsolationMode;
+	/** Optional skills access (`true` for all, `false` for none, or an allowlist of skill names). */
+	skills?: AgentCapabilitySetting;
+	/** Optional MCP server access (`true` for all, `false` for none, or an allowlist of server names). */
+	mcp?: AgentCapabilitySetting;
+	/** Optional execution runtime (`"in-process"` or `"rpc"`). */
+	runtime?: AgentRuntimeMode;
 	systemPrompt: string;
 	source: AgentDefinitionSource;
 	filePath: string | undefined;
@@ -28,7 +40,16 @@ export interface DiscoverAgentDefinitionsOptions {
 	includeProject: boolean;
 }
 
-type AgentFrontmatter = { name?: unknown; description?: unknown; tools?: unknown; model?: unknown };
+type AgentFrontmatter = {
+	name?: unknown;
+	description?: unknown;
+	tools?: unknown;
+	model?: unknown;
+	isolation?: unknown;
+	skills?: unknown;
+	mcp?: unknown;
+	runtime?: unknown;
+};
 
 export const DEFAULT_AGENT_NAME = "worker";
 
@@ -70,17 +91,45 @@ function loadDirectory(dir: string, source: "user" | "project"): AgentDefinition
 		const { frontmatter, body } = parseFrontmatter<AgentFrontmatter>(readFileSync(filePath, "utf-8"));
 		// One malformed file must not hide every other agent in the directory.
 		if (typeof frontmatter.name !== "string" || typeof frontmatter.description !== "string") continue;
+		const isolation = parseIsolation(frontmatter.isolation);
+		const skills = parseCapability(frontmatter.skills);
+		const mcp = parseCapability(frontmatter.mcp);
+		const runtime = parseRuntime(frontmatter.runtime);
 		definitions.push({
 			name: frontmatter.name,
 			description: frontmatter.description,
 			tools: parseToolList(frontmatter.tools),
 			model: typeof frontmatter.model === "string" ? frontmatter.model : undefined,
+			...(isolation ? { isolation } : {}),
+			...(skills !== undefined ? { skills } : {}),
+			...(mcp !== undefined ? { mcp } : {}),
+			...(runtime ? { runtime } : {}),
 			systemPrompt: body,
 			source,
 			filePath,
 		});
 	}
 	return definitions;
+}
+
+function parseIsolation(value: unknown): AgentIsolationMode | undefined {
+	return value === "worktree" ? "worktree" : undefined;
+}
+
+function parseRuntime(value: unknown): AgentRuntimeMode | undefined {
+	return value === "in-process" || value === "rpc" ? value : undefined;
+}
+
+/** Accepts `true`, `false`, `"true"`, `"false"`, `"a, b"`, or `["a", "b"]`. */
+function parseCapability(value: unknown): AgentCapabilitySetting | undefined {
+	if (typeof value === "boolean") return value;
+	if (typeof value === "string") {
+		const trimmed = value.trim().toLowerCase();
+		if (trimmed === "true") return true;
+		if (trimmed === "false") return false;
+	}
+	const list = parseToolList(value);
+	return list;
 }
 
 /** Accepts `tools: read, bash` and `tools: [read, bash]`; anything else yields the default tool set. */

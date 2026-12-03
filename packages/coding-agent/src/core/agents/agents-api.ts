@@ -5,19 +5,26 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSession } from "../agent-session.ts";
 import { SessionManager } from "../session-manager.ts";
 import { type ActivityEntry, type ActivityKindFilter, filterActivity } from "./agent-activity.ts";
+import type { AgentCapabilitySetting } from "./agent-definitions.ts";
+import { cloneAgentUsage } from "./agent-registry.ts";
 import {
 	type AgentRef,
 	type AgentStatus,
+	type AgentUsage,
 	type DeliveryReceipt,
 	MAIN_AGENT_ID,
 	type RunOutcome,
 } from "./agent-types.ts";
-import type { AgentsHost } from "./agents-host.ts";
+import type { AgentIsolationMode } from "./agent-worktree.ts";
+import type { AdvisorRegistration, AgentsHost } from "./agents-host.ts";
+import type { AgentRuntimeMode } from "./rpc-agent-session.ts";
 import { getSessionAgentsHost } from "./session-hosts.ts";
 
-/** A subagent as plain data: safe to hand to an extension or serialise over RPC. */
+/** A subagent or advisor as plain data: safe to hand to an extension or serialise over RPC. */
 export interface AgentSummary {
 	id: string;
+	/** `"sub"` for normal subagents, `"advisor"` for passive read-only advisor rows. */
+	kind?: "sub" | "advisor";
 	/** `main`, or the subagent that spawned it. */
 	parentId: string | undefined;
 	status: AgentStatus;
@@ -33,6 +40,14 @@ export interface AgentSummary {
 	lastActivity: number;
 	/** Where its transcript is saved; null when the session is not persisted. */
 	sessionFile: string | null;
+	/** Cumulative token, cost and tool counters, plus last known context fill. */
+	usage: AgentUsage;
+	/** Dedicated git worktree, when spawned with worktree isolation. */
+	worktree?: { path: string; branch: string };
+	/** Latest `<id>.md` output artifact path, when written. */
+	outputFile?: string | null;
+	/** Execution runtime (`"in-process"` or `"rpc"`), when recorded. */
+	runtime?: AgentRuntimeMode;
 }
 
 export interface SpawnSpec {
@@ -46,12 +61,22 @@ export interface SpawnSpec {
 	model?: string;
 	/** Background shared with the agent. */
 	context?: string;
+	/** Optional filesystem isolation mode (`"worktree"` creates a dedicated git worktree and branch). */
+	isolation?: AgentIsolationMode;
+	/** Optional skills access (`true`, `false`, or allowlist of skill names). */
+	skills?: AgentCapabilitySetting;
+	/** Optional MCP server access (`true`, `false`, or allowlist of server names). */
+	mcp?: AgentCapabilitySetting;
+	/** Optional execution runtime (`"in-process"` or `"rpc"`). */
+	runtime?: AgentRuntimeMode;
 }
 
 export interface SpawnedAgent {
 	id: string;
 	agent: string;
 	model: string | undefined;
+	/** Dedicated git worktree, when spawned with worktree isolation. */
+	worktree?: { path: string; branch: string };
 }
 
 export type AgentApiEvent =
@@ -88,12 +113,18 @@ export interface AgentsApi {
 	interrupt(id: string): Promise<boolean>;
 	/** Abort and release an agent's session. It can be revived. False when there is no such agent. */
 	kill(id: string): Promise<boolean>;
+	/** Kill every non-aborted subagent. Returns the ids that were killed. */
+	killAll(): Promise<string[]>;
 	/** Bring a parked or killed agent back from its transcript. */
 	revive(id: string): Promise<AgentSummary>;
 	/** An agent's conversation so far. Does not revive a parked agent: its saved transcript is read instead. */
 	messages(id: string): Promise<AgentMessage[]>;
 	/** What the agents did, oldest first. */
 	activity(query?: ActivityQuery): ActivityEntry[];
+	/** Register a passive read-only advisor row (for example a review transcript). */
+	registerAdvisor(spec: AdvisorRegistration): AgentSummary;
+	/** Remove a previously registered advisor row. */
+	unregisterAdvisor(id: string): boolean;
 	/** Be told when an agent appears, changes, disappears or does something. Returns the unsubscribe function. */
 	onChange(listener: (event: AgentApiEvent) => void): () => void;
 }
@@ -110,9 +141,14 @@ export const disabledAgentsApi: AgentsApi = {
 	wait: () => Promise.reject(new Error(NOT_ENABLED)),
 	interrupt: () => Promise.reject(new Error(NOT_ENABLED)),
 	kill: () => Promise.reject(new Error(NOT_ENABLED)),
+	killAll: () => Promise.reject(new Error(NOT_ENABLED)),
 	revive: () => Promise.reject(new Error(NOT_ENABLED)),
 	messages: () => Promise.reject(new Error(NOT_ENABLED)),
 	activity: () => [],
+	registerAdvisor: () => {
+		throw new Error(NOT_ENABLED);
+	},
+	unregisterAdvisor: () => false,
 	onChange: () => () => {},
 };
 
@@ -131,15 +167,23 @@ export function getAgentsApi(session: AgentSession): AgentsApi {
 }
 
 export function createAgentsApi(host: AgentsHost): AgentsApi {
-	const subagent = (id: string): AgentRef => {
+	const nonMain = (id: string): AgentRef => {
 		const ref = host.registry.get(id);
-		if (!ref || ref.kind !== "sub") throw new Error(`No agent named "${id}".`);
+		if (!ref || ref.kind === "main") throw new Error(`No agent named "${id}".`);
+		return ref;
+	};
+	const subagent = (id: string): AgentRef => {
+		const ref = nonMain(id);
+		if (ref.kind === "advisor") {
+			throw new Error(`Agent "${id}" is a read-only advisor and does not support this operation.`);
+		}
 		return ref;
 	};
 	const summarize = (ref: AgentRef): AgentSummary => {
 		const info = host.describe(ref.id);
 		return {
 			id: ref.id,
+			kind: ref.kind === "advisor" ? "advisor" : "sub",
 			parentId: ref.parentId,
 			status: ref.status,
 			agent: info?.agent,
@@ -149,6 +193,10 @@ export function createAgentsApi(host: AgentsHost): AgentsApi {
 			createdAt: ref.createdAt,
 			lastActivity: ref.lastActivity,
 			sessionFile: ref.sessionFile,
+			usage: cloneAgentUsage(ref.usage),
+			...(info?.worktree ? { worktree: { path: info.worktree.path, branch: info.worktree.branch } } : {}),
+			...(info?.outputFile !== undefined ? { outputFile: info.outputFile } : {}),
+			...(info?.runtime ? { runtime: info.runtime } : {}),
 		};
 	};
 
@@ -157,13 +205,13 @@ export function createAgentsApi(host: AgentsHost): AgentsApi {
 		list: () =>
 			host.registry
 				.list()
-				.filter((ref) => ref.kind === "sub")
+				.filter((ref) => ref.kind !== "main")
 				// Stable: agents created in the same millisecond keep registration order.
 				.sort((a, b) => a.createdAt - b.createdAt)
 				.map(summarize),
 		get: (id) => {
 			const ref = host.registry.get(id);
-			return ref?.kind === "sub" ? summarize(ref) : undefined;
+			return ref && ref.kind !== "main" ? summarize(ref) : undefined;
 		},
 		spawn: (spec) =>
 			host.spawn({
@@ -173,19 +221,24 @@ export function createAgentsApi(host: AgentsHost): AgentsApi {
 				task: spec.task,
 				context: spec.context,
 				model: spec.model,
+				isolation: spec.isolation,
+				skills: spec.skills,
+				mcp: spec.mcp,
+				runtime: spec.runtime,
 			}),
 		send: (to, message, options) =>
 			host.bus.send({ from: MAIN_AGENT_ID, to, body: message, interrupt: options?.interrupt }),
 		wait: async (id, options) => host.waitForRun(subagent(id).id, options?.signal),
 		interrupt: async (id) => host.interrupt(subagent(id).id),
 		kill: async (id) => (host.registry.get(id)?.kind === "sub" ? host.lifecycle.kill(id) : false),
+		killAll: () => host.killAll(),
 		revive: async (id) => {
 			const ref = subagent(id);
 			await host.lifecycle.ensureLive(ref.id);
 			return summarize(subagent(id));
 		},
 		messages: async (id) => {
-			const ref = subagent(id);
+			const ref = nonMain(id);
 			if (ref.session) return [...ref.session.messages];
 			if (!ref.sessionFile) return [];
 			return SessionManager.open(ref.sessionFile).buildSessionContext().messages;
@@ -194,9 +247,11 @@ export function createAgentsApi(host: AgentsHost): AgentsApi {
 			const entries = filterActivity(host.activity.entries(), { kind: query.kind ?? "all", agentId: query.agentId });
 			return query.limit === undefined ? entries : entries.slice(Math.max(0, entries.length - query.limit));
 		},
+		registerAdvisor: (spec) => summarize(host.registerAdvisor(spec)),
+		unregisterAdvisor: (id) => host.unregisterAdvisor(id),
 		onChange: (listener) => {
 			const stopRegistry = host.registry.onChange((event) => {
-				if (event.ref.kind !== "sub") return;
+				if (event.ref.kind === "main") return;
 				const agent = summarize(event.ref);
 				if (event.type === "registered") listener({ type: "registered", agent });
 				else if (event.type === "status_changed")

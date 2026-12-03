@@ -129,6 +129,21 @@ export class AgentLifecycle {
 		return true;
 	}
 
+	/** Kill every managed agent that is not already aborted. Returns the ids that were killed. */
+	async killAll(): Promise<string[]> {
+		const targets = [...this.managed.keys()].filter((id) => {
+			const status = this.registry.get(id)?.status;
+			return status !== undefined && status !== "aborted";
+		});
+		const killed: string[] = [];
+		await Promise.all(
+			targets.map(async (id) => {
+				if (await this.kill(id)) killed.push(id);
+			}),
+		);
+		return killed;
+	}
+
 	/** Kill an agent and remove it from the registry. It cannot be revived afterwards. */
 	async release(id: string): Promise<boolean> {
 		const ref = this.registry.get(id);

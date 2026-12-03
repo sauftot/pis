@@ -2,13 +2,14 @@
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AgentSessionEvent } from "../../../src/core/agent-session.ts";
-import type { AgentSessionHandle } from "../../../src/core/agents/index.ts";
+import type { AgentContextUsage, AgentSessionHandle } from "../../../src/core/agents/index.ts";
 
 export interface FakeHandle extends AgentSessionHandle {
 	isStreaming: boolean;
 	disposed: boolean;
 	aborted: boolean;
 	messages: AgentMessage[];
+	contextUsage: AgentContextUsage | undefined;
 	emit(event: AgentSessionEvent): void;
 }
 
@@ -18,8 +19,12 @@ export function createFakeHandle(sessionFile: string | null = "/virtual/agent.js
 		isStreaming: false,
 		sessionFile: sessionFile ?? undefined,
 		messages: [],
+		contextUsage: undefined,
 		disposed: false,
 		aborted: false,
+		getContextUsage() {
+			return handle.contextUsage;
+		},
 		subscribe(listener) {
 			listeners.add(listener);
 			return () => listeners.delete(listener);

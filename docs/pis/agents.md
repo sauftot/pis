@@ -12,13 +12,17 @@ In `~/.pis/agent/settings.json` (or a project's `.pis/settings.json`; pi's `.pi`
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `agents.enabled` | `false` | Adds the `task` and `message_agent` tools and the agent controls |
+| `agents.enabled` | `false` | Adds the `task`, `message_agent`, and `list_agents` tools and the agent controls |
 | `agents.maxConcurrency` | `4` | Subagent runs at once; the rest wait for a slot |
 | `agents.maxDepth` | `1` | How deep agents may spawn agents. `1`: only the main agent spawns |
 | `agents.idleParkSeconds` | `300` | A finished agent is parked to disk after this long. `0` never parks |
 | `agents.allowedModels` | unset | Models the model may choose for a subagent (patterns such as `haiku`). Unset allows any authenticated model; `[]` allows none |
+| `agents.subagentSkills` | `false` | Load skills into subagents by default (agent definitions can override) |
+| `agents.subagentMcp` | `false` | Enable configured MCP servers for subagents by default (agent definitions can override) |
+| `agents.defaultRuntime` | `"in-process"` | Subagent execution runtime: `"in-process"` (focusable) or `"rpc"` (subprocess/remote isolation) |
+| `agents.rpcCommand` | unset | Optional command argv prefix for RPC subagents (for example `["ssh", "devbox", "pis"]`) |
 
-Or use `/settings` → Subagents, which changes all but `allowedModels` in the global settings. Concurrency, depth and park time apply at once. Turning agents on or off takes effect for the next session (`/new`, `/resume` or a restart).
+Or use `/settings` → Subagents, which changes the toggle and numeric settings in the global settings. Concurrency, depth, park time, skills and MCP defaults apply at once. Turning agents on or off takes effect for the next session (`/new`, `/resume` or a restart).
 
 ## Hotkeys
 
@@ -41,7 +45,7 @@ Inside the hub:
 | `I` | **Interrupt** its current run. It keeps its context |
 | `X` | **Kill** it. It can be revived |
 | `R` | **Revive** a parked or killed agent from its transcript |
-| `D` | Show or hide **details**: task, current tool, parent, start time, transcript path |
+| `D` | Show or hide **details**: task, current tool, usage/cost, context fill, parent, start time, transcript path |
 | `T` | Show agents as a **tree** (parents and their children) or a **flat** list with running agents first |
 | `/` | **Filter** the list or the log by text. `Enter` keeps the filter, `Esc` clears it |
 | `Tab` | Switch between the **agent list** and the **activity log** |
@@ -65,7 +69,9 @@ Once an agent exists, a line above the footer shows who is running and the keys 
 agents ● Scout  ○ Wren  │  Alt+A agent hub  Alt+. next agent
 ```
 
-Status glyphs: `●` running, `○` idle, `◌` parked (saved to disk, loads again when needed), `✕` killed.
+Status glyphs: `●` running, `○` idle, `◌` parked (saved to disk, loads again when needed), `✕` killed, `◆` read-only advisor row.
+
+In fullscreen terminals with mouse support, click an agent name on the agents line (or a row in the hub) to focus it directly; click the hub tabs (`[Agents]` / `[Activity]`) to switch views, or click `back to main` / unread report notices to return to main.
 
 While you view an agent, the editor border changes colour and the line becomes a reminder of who you are talking to:
 
@@ -88,7 +94,7 @@ Press `Tab` in the hub. It lists, newest last, what the agents did:
 14:03:20 Scout  error      bash failed
 ```
 
-It is the quickest way to see which agent is stuck or failing without opening each transcript. The log holds the last 500 entries of the session and is not saved across a restart; the agents' transcripts are.
+It is the quickest way to see which agent is stuck or failing without opening each transcript. The log holds the last 500 entries and is persisted to `agents/activity.jsonl` for saved sessions, so it restores when you resume.
 
 ## Reports and messages in the chat
 
@@ -119,7 +125,7 @@ Messaging from the hub (`M`) is the quick way to nudge an agent when you do not 
 /agents main              back to the main agent
 /agents msg <id> <text>   send a message
 /agents interrupt <id>    stop its current run
-/agents kill <id>         kill it
+/agents kill <id|all>     kill one agent, or every active agent
 /agents revive <id>       bring it back
 ```
 
@@ -165,17 +171,31 @@ name: scout
 description: Fast recon, returns compressed findings
 tools: read, grep, find, ls
 model: claude-haiku-4-5
+isolation: worktree
+skills: true
+mcp: [docs]
+runtime: in-process
 ---
 
 You are a scout. Investigate quickly and report findings another agent can use.
 ```
+
+Optional frontmatter fields:
+- `isolation: worktree` gives the subagent its own git branch (`pis/agent/<id>`) and worktree checkout so parallel editing agents do not overwrite each other's files. Can also be requested per task (`isolation: "worktree"`).
+- `skills: true | false | [name, ...]` and `mcp: true | false | [server, ...]` opt the subagent into skills or isolated MCP server access.
+- `runtime: in-process | rpc` selects in-process execution (fast, live-focusable) or an RPC subprocess/remote transport.
+
+## Output artifacts and sibling discovery
+
+- Each finished subagent's report is also saved to `<session-dir>/<session>/agents/<id>.md` (shown as `output` in Hub details).
+- Every agent has the `list_agents` tool to discover its parent, siblings, and children for peer coordination via `message_agent`.
 
 ## Limits
 
 - One-shot modes (`-p`, JSON) wait, after each prompt, until every agent it started has finished and the main agent has answered their reports, then print that answer. A subagent that never finishes keeps the process running; stop it with Ctrl+C.
 - Aborting the main agent does not stop its subagents. Kill them, or close the session.
 - Extensions reach agents through `ctx.agents`, RPC clients through the `agent_*` commands, and SDK code through `getAgentsApi(session)`; see the extension, RPC and SDK docs. [`examples/extensions/steerable-subagent`](../../packages/coding-agent/examples/extensions/steerable-subagent/) is a `subagent` tool built on it.
-- Subagents run without extensions, skills and MCP tools.
+- Subagents run without user extensions; skills and MCP tools are off by default unless enabled in settings, agent definitions, or `SpawnSpec`.
+- RPC-backed subagents (`runtime: "rpc"`) cannot be live-focused into the chat view; steer them via Hub Message (`M`) or `message_agent` and inspect them via Details (`D`) or `ctx.agents.messages(id)`.
 - With `--no-session` agents live in memory only and are never parked, so they cannot be revived after a kill.
-- The activity log is in memory only.
 - Design and internals: [agent-hub-spec.md](./agent-hub-spec.md).

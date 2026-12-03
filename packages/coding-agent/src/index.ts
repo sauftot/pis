@@ -25,7 +25,16 @@ export {
 } from "./core/agent-session.ts";
 // Subagents, as extensions see them through ctx.agents
 export type { ActivityEntry, ActivityKind, ActivityKindFilter } from "./core/agents/agent-activity.ts";
-export type { AgentStatus, DeliveryReceipt, RunOutcome } from "./core/agents/agent-types.ts";
+export type { AgentCapabilitySetting } from "./core/agents/agent-definitions.ts";
+export type {
+	AgentContextUsage,
+	AgentKind,
+	AgentStatus,
+	AgentUsage,
+	DeliveryReceipt,
+	RunOutcome,
+} from "./core/agents/agent-types.ts";
+export type { AgentIsolationMode, AgentWorktreeInfo } from "./core/agents/agent-worktree.ts";
 export type {
 	ActivityQuery,
 	AgentApiEvent,
@@ -35,6 +44,14 @@ export type {
 	SpawnSpec,
 } from "./core/agents/agents-api.ts";
 export { getAgentsApi } from "./core/agents/agents-api.ts";
+export type { AdvisorRegistration } from "./core/agents/agents-host.ts";
+export {
+	type AgentRuntimeMode,
+	RpcAgentSession,
+	type RpcAgentTransport,
+	SubprocessRpcTransport,
+	type SubprocessRpcTransportOptions,
+} from "./core/agents/rpc-agent-session.ts";
 export { readStoredCredential } from "./core/auth-storage.ts";
 export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";
 // Compaction

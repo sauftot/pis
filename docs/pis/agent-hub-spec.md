@@ -2,7 +2,7 @@
 
 pis is a fork of pi (`earendil-works/pi`, coding-agent 1.5.x). Goal: manage subagents from inside the chat the way omp (`can1357/oh-my-pi`) does: see them, read them, steer them, kill and revive them, without leaving the session.
 
-Status: phase 0 (the pis rename, `.pis` over pi's `.pi`: 7i) and phases 1, 2 and 3 implemented (core in `packages/coding-agent/src/core/agents/`, UI in `src/modes/interactive/agents/`; 294 tests in `test/suite/agents/`, including the real InteractiveMode driven on a virtual terminal). Enable with `agents.enabled`. User guide: [agents.md](./agents.md). Phase 4 (activity log, tree/flat, filter, report renderer) is done; phase 5 (extension `ctx.agents`, `ctx.ui.focusAgent`, RPC commands, SDK access, the steerable subagent example) is done; phase 6 not started.
+Status: phase 0 (the pis rename, `.pis` over pi's `.pi`: 7i), phases 1–5.5, and phase 6 (6a worktree isolation, 6b skills/MCP/sibling discovery/`<id>.md` artifacts, 6c `RpcAgentSession`, 6d click-to-focus, persisted activity log and `advisor` rows: 7k) are implemented (see [status.md](./status.md)). Enable with `agents.enabled`. User guide: [agents.md](./agents.md).
 
 ## 1. Problem
 
@@ -196,7 +196,7 @@ Then port `examples/extensions/subagent` to use it (child steerable, listed in H
 | 3 (done) | Focus controller + `/agents` roster (no overlay yet) + footer indicator | user focuses a running child, steers it, returns to main; no duplicated messages |
 | 4 (done) | Hub overlay P-A then P-B/P-C, keybindings, pinned list | manual QA script in section 9 |
 | 5 (done) | Extension `ctx.agents`, RPC commands, port subagent example, docs | example extension steerable |
-| 6 | Optional: worktree isolation, RPC-backed remote agents, click-to-focus, advisor rows | per feature |
+| 6 (done) | Optional: worktree isolation (6a), skills/MCP/siblings/artifacts (6b), RPC-backed remote agents (6c), click-to-focus, persisted activity log and advisor rows (6d) | per feature |
 
 ## 7a. Phase 1 notes (as built)
 
@@ -260,7 +260,7 @@ Hooks into upstream files (kept thin): `interactive-mode.ts` (session getter, `r
 Known limits:
 - The hub has no filter, tree toggle or activity log yet (phase 4); long rosters scroll.
 - No mouse support.
-- Tool calls already running when an agent is focused do not get a card until they finish; the rest of the run renders live.
+- Tool calls already running when an agent is focused did not get execution state until they finished; fixed in phase 5.5 (7j).
 - Verified on a virtual terminal (xterm-headless), not a real one.
 
 ## 7d. Per-call subagent model (as built)
@@ -359,6 +359,27 @@ Also: the startup update notice is off for pis (pi's npm releases are not its up
 Tests: `test/suite/pis/base-layer.test.ts` covers every rule above with both env vars pointed at temp dirs. Upstream tests that hardcoded the `pi` name or a `.pi` project dir now use `APP_NAME` and `CONFIG_DIR_NAME`. Two official-only behaviours are skipped for rebrands: first-time setup and presenting pi.dev's OAuth client documents. The full coding-agent suite has no failures beyond the Windows-only ones it had before.
 
 Not covered: the standalone SDK discovery helpers (`discoverAndLoadExtensions`, `loadSkills` and `loadPromptTemplates` with `includeDefaults`) read only pis's directories; the CLI does not use them. A pi resource cannot be removed from pis except by overriding it in pis's files.
+
+## 7j. Phase 5.5: usage metrics, bulk kill and tool catch-up (as built)
+
+- Per-agent usage (`AgentUsage`: `cost`, `tokens`, `requests`, `toolCalls`, plus optional `context`: `tokens`, `contextWindow`, `percent`) lives on `AgentRef`, updated incrementally in `AgentRegistry.syncSessionStatus` on assistant/toolResult `message_end` and top-level `tool_execution_start`, and seeded from `meta.json` on `restorePersisted()`. Because revive opens a transcript without re-emitting `message_end`, cumulative totals never double-count across park/revive or restart.
+- `AgentsHost` persists `usage` to `meta.json` once per completed assistant request and on `idle`/`parked`/`aborted` transitions.
+- Surfaced as plain data on `RosterRow`, `AgentSummary` (`ctx.agents`, `getAgentsApi`, RPC `agents_list`/`agent_event`), a compact cost/tokens column in the Hub roster (shown once any agent has spend), and `usage` + `context` lines in the Hub details inspector (`D`).
+- Bulk kill: `AgentLifecycle.killAll()`, `AgentsHost.killAll()`, `ctx.agents.killAll()`, RPC `agents_kill_all` / `RpcClient.killAllAgents()`, and `/agents kill all` stop every non-aborted subagent in one call and skip already-aborted agents (never touching `main`).
+- Mid-run tool-call catch-up: `catchUpWithRunningSession()` creates pending `ToolExecutionComponent`s for tool calls inside a streaming partial assistant message and marks every tool call in `agent.state.pendingToolCalls` with `setArgsComplete()` + `markExecutionStarted()` (creating its component from `session.messages` if absent), so focusing an agent mid-tool shows the active card immediately and updates it in place on completion.
+
+## 7k. Phase 6: worktree isolation, subagent capabilities, RPC agents and UI extras (as built)
+
+- **6a — Git worktree isolation (`agent-worktree.ts`):** `task` items, `SpawnSpec`, and agent definition frontmatter accept `isolation: "worktree"`. `createAgentWorktree` creates a dedicated `pis/agent/<id>` branch and checkout under `<agentsRoot>/<id>/worktree` (or a temp dir for `--no-session`), preserving the caller's relative subdirectory as the child `cwd`. Failed spawns roll back the created worktree and branch. Finished runs inspect commits ahead and uncommitted changes and append `[worktree <branch> at <path>: ...]` to the report. Metadata persists in `meta.json`; revive runs `ensureAgentWorktree` (re-attaching from the branch if the checkout directory was deleted). `AgentsHost.release(id)` and non-persistent `dispose()` remove clean owned worktrees without deleting dirty checkouts or branches that have commits unless explicitly forced.
+- **6b — Subagent capabilities:**
+  - Skills and MCP opt-in: `agents.subagentSkills` / `agents.subagentMcp` settings (also in `/settings` → Subagents), definition frontmatter `skills:` / `mcp:` (`true`, `false`, or allowlists), and `SpawnSpec` overrides. When skills are enabled, `child-session-factory.ts` sets `noSkills: false` (and filters via `skillsOverride` for allowlists). When MCP is enabled, the child gets isolated inline `codemode`, `tool-search`, and `mcp` extensions (filtering `loadMcpConfig` for server allowlists), binds them via `bindExtensions({ mode: "print" })`, and emits `session_shutdown` on dispose so stdio MCP servers do not leak.
+  - Sibling discovery: `list_agents` (`createListAgentsTool` in `agent-tools.ts`) is provided to main and every subagent, listing `all`, `siblings`, or `children` with relation, status, activity, worktree branch, and output path.
+  - `<id>.md` output artifacts: `AgentStore.writeOutput(id, body)` writes each finished/failed subagent's report to `<agentsRoot>/<id>.md` and records `outputFile` in `meta.json`, `AgentSummary`, `RosterRow`, and the Hub details inspector.
+- **6c — RPC-backed subprocess/remote agents (`rpc-agent-session.ts`):** `RpcAgentSession` implements `AgentSessionHandle` over `RpcAgentTransport`, with `SubprocessRpcTransport` speaking JSONL RPC to a child `pis --mode rpc` process or custom command prefix (`agents.rpcCommand`, e.g. SSH). Selected per task (`runtime: "rpc"`), per definition (`runtime: rpc`), or globally via `agents.defaultRuntime`, and persisted in `meta.json` for revive. `prompt()` fires `preflightResult` on acceptance and awaits `agent_settled` when `disposition === "started"` so concurrency slots and message bus delivery match in-process sessions.
+- **6d — UI extras:**
+  - Mouse click-to-focus: `formatAgentsLineWithTargets` + `hitTestAgentsLine` (`agents-line.ts`) compute exact cell-column regions for agent pills, hub, next, main, unread banner, and interrupt; `FooterComponent.handleMouse` routes row-0 left clicks. `AgentHubComponent.handleMouse` supports clicking roster rows, activity entries, `[Agents]` / `[Activity]` tabs, scroll markers, and mouse wheel scrolling.
+  - Persisted activity log: `AgentsHost` appends entries to `<agentsRoot>/activity.jsonl` via `AgentStore.appendActivity` and hydrates `AgentActivityLog` on `restorePersisted()` (compacting oversized logs).
+  - `advisor` agent rows: `AgentKind` includes `"advisor"`. Advisors can be registered via `AgentsHost.registerAdvisor` / `ctx.agents.registerAdvisor` or discovered from `<agentsRoot>/__advisor*.jsonl`. They are excluded from broadcasts, refuse messaging/focus/kill/revive, render in the Hub with `◆` and read-only details, and have readable transcripts via `ctx.agents.messages(id)`.
 
 ## 8. Risks
 

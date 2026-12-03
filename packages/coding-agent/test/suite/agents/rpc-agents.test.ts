@@ -75,6 +75,16 @@ describe("RPC agent commands", () => {
 
 		const activity = await handleRpcAgentCommand(session, { type: "agents_activity", agentId: "Alpha", limit: 5 });
 		expect(activity.command === "agents_activity" && Array.isArray(activity.data.entries)).toBe(true);
+
+		await handleRpcAgentCommand(session, { type: "agent_spawn", spec: { name: "Beta", task: "more" } });
+		const killedAll = await handleRpcAgentCommand(session, { type: "agents_kill_all" });
+		expect(killedAll.command === "agents_kill_all" && killedAll.data.killed.sort()).toEqual(["Alpha", "Beta"]);
+		expect(listed.command === "agents_list" && listed.data.agents[0]?.usage).toEqual({
+			cost: 0,
+			tokens: 0,
+			requests: 0,
+			toolCalls: 0,
+		});
 	});
 
 	it("rejects with a readable message for an unknown agent", async () => {
@@ -119,6 +129,7 @@ describe("RPC agent commands", () => {
 				"agent_send",
 				"agent_spawn",
 				"agents_activity",
+				"agents_kill_all",
 				"agents_list",
 			].sort(),
 		);
