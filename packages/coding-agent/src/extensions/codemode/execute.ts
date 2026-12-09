@@ -28,6 +28,7 @@ import {
 import { getCodemodeWorkerSpecifier, getQuickJSWasmPath } from "../../config.ts";
 import type { ExtensionToolContext, ToolNamespace } from "../../core/extensions/types.ts";
 import type { SessionEntry } from "../../core/session-manager.ts";
+import { toolCallTarget } from "../../core/tools/tool-call-target.ts";
 import { formatSize, sliceHead, sliceTail } from "../../core/tools/truncate.ts";
 import { combineUsage } from "../../core/usage-totals.ts";
 import { writeOutputFile } from "../../utils/output-files.ts";
@@ -564,6 +565,7 @@ export async function executeCodemode(
 				id: `${toolCallId}/?`,
 				name: tool.name,
 				args: previewArgs(args),
+				target: toolCallTarget(tool.name, args),
 				status: "running",
 			};
 			calls.push(record);

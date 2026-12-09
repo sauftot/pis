@@ -88,6 +88,28 @@ describe("SettingsSelectorComponent", () => {
 		expect(onSessionShareDestinationChange.mock.calls.flat()).toEqual(["gist", "radius", "auto"]);
 	});
 
+	it("cycles chat verbosity between high and medium", () => {
+		const onChatVerbosityChange = vi.fn();
+		const config = {
+			chatVerbosity: "medium",
+			warnings: {},
+			agents: { enabled: false, idleParkSeconds: 300, maxConcurrency: 4, maxDepth: 1 },
+			defaultModel: "not set",
+			availableDefaultModels: [],
+			availableThinkingLevels: [],
+			modelThinkingLevels: {},
+			availableThemes: [],
+		} as unknown as SettingsConfig;
+		const callbacks = { onChatVerbosityChange } as unknown as SettingsCallbacks;
+		const list = new SettingsSelectorComponent(config, callbacks).getSettingsList();
+		list.selectItem("chat-verbosity");
+
+		list.handleInput("\r");
+		list.handleInput("\r");
+
+		expect(onChatVerbosityChange.mock.calls.flat()).toEqual(["high", "medium"]);
+	});
+
 	it("toggles individual notices in the notices submenu", () => {
 		const onNoticeChange = vi.fn();
 		const config = {

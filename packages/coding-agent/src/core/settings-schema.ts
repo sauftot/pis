@@ -335,6 +335,13 @@ export const SettingsSchema = Type.Object(
 		retry: Type.Optional(RetrySettingsSchema),
 		agents: Type.Optional(AgentsSettingsSchema),
 		hideThinkingBlock: Type.Optional(Type.Boolean({ default: SETTINGS_DEFAULTS.hideThinkingBlock })),
+		chatVerbosity: Type.Optional(
+			Type.Union([Type.Literal("high"), Type.Literal("medium")], {
+				description:
+					'"high" shows every tool call and thought in full; "medium" groups tool calls and thoughts into summary lines. Subagent chats always use "high".',
+				default: SETTINGS_DEFAULTS.chatVerbosity,
+			}),
+		),
 		externalEditor: Type.Optional(
 			Type.String({ description: "Command for Ctrl+G external editor; takes precedence over VISUAL and EDITOR." }),
 		),
@@ -565,6 +572,7 @@ export type CodemodeMode = Static<typeof CodemodeModeSchema>;
 export interface CodemodeSettings extends Static<typeof CodemodeSettingsSchema> {}
 export type DefaultProjectTrust = NonNullable<SettingsInput["defaultProjectTrust"]>;
 export type QuietStartup = NonNullable<SettingsInput["quietStartup"]>;
+export type ChatVerbosity = NonNullable<SettingsInput["chatVerbosity"]>;
 export type TransportSetting = NonNullable<SettingsInput["transport"]>;
 export type SessionShareDestination = NonNullable<SettingsInput["sessionShareDestination"]>;
 export type PackageSource = Static<typeof PackageSourceSchema>;

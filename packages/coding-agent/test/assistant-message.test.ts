@@ -350,6 +350,227 @@ describe("AssistantMessageComponent", () => {
 		]);
 	});
 
+	describe("summary thinking style", () => {
+		afterEach(() => vi.useRealTimers());
+
+		const summaryComponent = (message?: AssistantMessage, hideThinkingBlock = false) =>
+			new AssistantMessageComponent(
+				message,
+				hideThinkingBlock,
+				undefined,
+				"Thinking...",
+				1,
+				[],
+				undefined,
+				undefined,
+				"summary",
+			);
+		const plain = (component: AssistantMessageComponent) =>
+			component.render(80).map((line) => stripAnsi(line).trim());
+		const clickRow = (component: AssistantMessageComponent, text: string) => {
+			const lines = component.render(80);
+			const row = lines.findIndex((line) => stripAnsi(line).includes(text));
+			expect(row).toBeGreaterThanOrEqual(0);
+			const event: TuiMouseEvent = {
+				type: "click",
+				button: "left",
+				x: 1,
+				y: row,
+				screenX: 1,
+				screenY: row,
+				width: 80,
+				height: lines.length,
+				shift: false,
+				alt: false,
+				ctrl: false,
+				clickCount: 1,
+			};
+			expect(component.handleMouse(event)?.handled).toBe(true);
+		};
+
+		test("renders a streamed thinking run as one line with its duration", () => {
+			initTheme("dark");
+			vi.useFakeTimers();
+			const component = summaryComponent();
+			component.updateContent(createAssistantMessage([{ type: "thinking", thinking: "reasoning" }]), true);
+			expect(plain(component)).toEqual(["", "● Thinking..."]);
+
+			vi.advanceTimersByTime(4_000);
+			const message = createAssistantMessage([
+				{ type: "thinking", thinking: "reasoning" },
+				{ type: "text", text: "answer" },
+			]);
+			component.updateContent(message, true);
+			vi.advanceTimersByTime(10_000);
+			component.updateContent(message, false);
+
+			expect(plain(component)).toEqual(["", "● Thought for 4s", "", "answer"]);
+		});
+
+		test("ends a run that is last when the stream ends and formats minutes", () => {
+			initTheme("dark");
+			vi.useFakeTimers();
+			const component = summaryComponent();
+			const message = createAssistantMessage([{ type: "thinking", thinking: "reasoning" }], {
+				stopReason: "length",
+			});
+			component.updateContent(message, true);
+			vi.advanceTimersByTime(65_000);
+			component.updateContent(message, false);
+
+			expect(plain(component)).toContain("● Thought for 1m 5s");
+		});
+
+		test("shows no duration for a message first seen complete", () => {
+			initTheme("dark");
+			const component = summaryComponent(
+				createAssistantMessage([
+					{ type: "thinking", thinking: "reasoning" },
+					{ type: "text", text: "answer" },
+				]),
+			);
+
+			expect(plain(component)).toEqual(["", "● Thought", "", "answer"]);
+		});
+
+		test("hideThinkingBlock still hides with its label, also when expanded", () => {
+			initTheme("dark");
+			const component = summaryComponent(
+				createAssistantMessage([
+					{ type: "thinking", thinking: "reasoning" },
+					{ type: "text", text: "answer" },
+				]),
+				true,
+			);
+			expect(plain(component)).toEqual(["", "Thinking...", "", "answer"]);
+
+			component.setExpanded(true);
+			expect(plain(component)).toEqual(["", "Thinking...", "", "answer"]);
+		});
+
+		test("a click toggles one run between its summary line and its full text", () => {
+			initTheme("dark");
+			const component = summaryComponent(
+				createAssistantMessage([
+					{ type: "thinking", thinking: "first reasoning" },
+					{ type: "text", text: "answer" },
+					{ type: "thinking", thinking: "second reasoning" },
+				]),
+			);
+
+			clickRow(component, "Thought");
+			const expanded = stripAnsi(component.render(80).join("\n"));
+			expect(expanded).toContain("first reasoning");
+			expect(expanded).not.toContain("second reasoning");
+
+			clickRow(component, "first reasoning");
+			expect(plain(component)).toEqual(["", "● Thought", "", "answer", "● Thought"]);
+		});
+
+		test("setExpanded shows the full text of every run and collapses it again", () => {
+			initTheme("dark");
+			const component = summaryComponent(
+				createAssistantMessage([
+					{ type: "thinking", thinking: "first reasoning" },
+					{ type: "text", text: "answer" },
+					{ type: "thinking", thinking: "second reasoning" },
+				]),
+			);
+
+			component.setExpanded(true);
+			const expanded = stripAnsi(component.render(80).join("\n"));
+			expect(expanded).toContain("first reasoning");
+			expect(expanded).toContain("second reasoning");
+			expect(expanded).not.toContain("Thought");
+
+			component.setExpanded(false);
+			expect(plain(component)).toEqual(["", "● Thought", "", "answer", "● Thought"]);
+		});
+
+		test("setExpanded leaves the full style unchanged", () => {
+			initTheme("dark");
+			const message = createAssistantMessage([{ type: "thinking", thinking: "reasoning" }]);
+			const component = new AssistantMessageComponent(message, true);
+			const before = component.render(80);
+
+			component.setExpanded(true);
+			expect(component.render(80)).toEqual(before);
+		});
+	});
+
+	describe("hasVisibleContent", () => {
+		const toolCall: AssistantMessage["content"][number] = {
+			type: "toolCall",
+			id: "tool-1",
+			name: "read",
+			arguments: { path: "file.txt" },
+		};
+
+		test("agrees with render for text, tool-only and thinking-only messages", () => {
+			initTheme("dark");
+			const cases: Array<{ component: AssistantMessageComponent; visible: boolean }> = [
+				{
+					component: new AssistantMessageComponent(createAssistantMessage([{ type: "text", text: "hello" }])),
+					visible: true,
+				},
+				{
+					component: new AssistantMessageComponent(
+						createAssistantMessage([{ type: "text", text: "  " }, toolCall], { stopReason: "toolUse" }),
+					),
+					visible: false,
+				},
+				{
+					component: new AssistantMessageComponent(
+						createAssistantMessage([{ type: "thinking", thinking: "reasoning" }, toolCall], {
+							stopReason: "toolUse",
+						}),
+					),
+					visible: true,
+				},
+				{
+					component: new AssistantMessageComponent(
+						createAssistantMessage([{ type: "thinking", thinking: "reasoning" }, toolCall], {
+							stopReason: "toolUse",
+						}),
+						false,
+						undefined,
+						"Thinking...",
+						1,
+						[],
+						undefined,
+						undefined,
+						"summary",
+					),
+					visible: true,
+				},
+				{
+					component: new AssistantMessageComponent(
+						createAssistantMessage([{ type: "thinking", thinking: "reasoning" }, toolCall], {
+							stopReason: "toolUse",
+						}),
+						true,
+						undefined,
+						"",
+					),
+					visible: false,
+				},
+				{
+					component: new AssistantMessageComponent(createAssistantMessage([], { stopReason: "aborted" })),
+					visible: true,
+				},
+				{
+					component: new AssistantMessageComponent(createAssistantMessage([toolCall], { stopReason: "aborted" })),
+					visible: false,
+				},
+			];
+
+			for (const { component, visible } of cases) {
+				expect(component.hasVisibleContent()).toBe(visible);
+				expect(component.render(80).length > 0).toBe(visible);
+			}
+		});
+	});
+
 	test("uses configured output padding for user messages", () => {
 		initTheme("dark");
 

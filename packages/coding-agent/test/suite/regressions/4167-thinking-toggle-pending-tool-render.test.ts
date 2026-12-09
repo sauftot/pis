@@ -5,6 +5,7 @@ import { beforeAll, describe, expect, test, vi } from "vitest";
 import type { AgentSessionEvent } from "../../../src/core/agent-session.ts";
 import type { SessionEntry } from "../../../src/core/session-manager.ts";
 import type { ToolExecutionComponent } from "../../../src/modes/interactive/components/tool-execution.ts";
+import { WorkingPhaseClock } from "../../../src/modes/interactive/components/working-phase.ts";
 import { InteractiveMode } from "../../../src/modes/interactive/interactive-mode.ts";
 import { initTheme } from "../../../src/modes/interactive/theme/theme.ts";
 import { stripAnsi } from "../../../src/utils/ansi.ts";
@@ -40,6 +41,7 @@ type RenderSessionContextThis = {
 	programStatus: { handleEvent(): void };
 	ui: TUI;
 	settingsManager: {
+		getChatVerbosity(): "high" | "medium";
 		getShowImages(): boolean;
 		getImageWidthCells(): number;
 		getNotices(): { cacheMisses: boolean; cacheWarming: boolean; compactionCosts: boolean; reasoningDrops: boolean };
@@ -48,11 +50,14 @@ type RenderSessionContextThis = {
 	session: { retryAttempt: number; modelRegistry: { find(provider: string, modelId: string): undefined } };
 	toolOutputExpanded: boolean;
 	isInitialized: boolean;
+	workingPhases: WorkingPhaseClock;
 	updateEditorBorderColor(): void;
 	getRegisteredToolDefinition(toolName: string): undefined;
 	maybeShowAssistantDiagnostics(message: AssistantMessage): void;
 	addMessageToChat(message: AgentMessage, options?: { populateHistory?: boolean }): void;
 	renderSessionItems: RenderSessionItems;
+	createToolComponent: unknown;
+	chatLevel: unknown;
 };
 
 type RenderSessionEntries = (
@@ -72,6 +77,8 @@ function createFakeInteractiveModeThis(): RenderSessionContextThis {
 		programStatus: { handleEvent: vi.fn() },
 		ui: { requestRender: vi.fn() } as unknown as TUI,
 		settingsManager: {
+			// The explicit style, so the result shows in the rendered rows.
+			getChatVerbosity: () => "high",
 			getShowImages: () => false,
 			getImageWidthCells: () => 60,
 			getNotices: () => ({ cacheMisses: false, cacheWarming: false, compactionCosts: false, reasoningDrops: false }),
@@ -80,11 +87,14 @@ function createFakeInteractiveModeThis(): RenderSessionContextThis {
 		session: { retryAttempt: 0, modelRegistry: { find: () => undefined } },
 		toolOutputExpanded: false,
 		isInitialized: true,
+		workingPhases: new WorkingPhaseClock(() => {}),
 		updateEditorBorderColor: vi.fn(),
 		getRegisteredToolDefinition: (_toolName: string) => undefined,
 		maybeShowAssistantDiagnostics: vi.fn(),
 		renderSessionItems: (InteractiveMode.prototype as unknown as { renderSessionItems: RenderSessionItems })
 			.renderSessionItems,
+		createToolComponent: Reflect.get(InteractiveMode.prototype, "createToolComponent"),
+		chatLevel: Reflect.get(InteractiveMode.prototype, "chatLevel"),
 		addMessageToChat(message: AgentMessage) {
 			chatContainer.addChild(new Text(message.role, 0, 0));
 		},

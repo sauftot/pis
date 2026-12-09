@@ -667,6 +667,26 @@ describe("codemode options and store", () => {
 		expect(resultText(result)).toBe('["out\\n",3,"number"]');
 	});
 
+	it("records the raw target of nested calls from their full arguments", async () => {
+		const harness = await createHarness({
+			initialActiveToolNames: ["codemode", "bash", "read"],
+			extensionFactories: [createCodemodeExtension()],
+		});
+		harnesses.push(harness);
+		writeFileSync(join(harness.tempDir, "notes.txt"), "hello");
+		const longLine = `echo ${"x".repeat(300)}`;
+		const result = await run(
+			harness,
+			`await tools.read({ path: "notes.txt" });\nawait tools.bash({ command: ${JSON.stringify(`${longLine}\necho two`)} });`,
+		);
+		expect(result.isError).toBe(false);
+		const details = result.details as unknown as CodemodeToolDetails;
+		expect(details.calls.map((call) => [call.name, call.target])).toEqual([
+			["read", "notes.txt"],
+			["bash", longLine],
+		]);
+	});
+
 	// https://github.com/earendil-works/pi/issues/10251
 	it("resolves read calls to text for text files and to image blocks that image() shows", async () => {
 		const harness = await createHarness({

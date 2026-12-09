@@ -138,7 +138,7 @@ import {
 	sessionEntryToContextMessages,
 	type UsageEntry,
 } from "../../core/session-manager.ts";
-import type { FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
+import type { ChatVerbosity, FullscreenExitOutput, TuiMode } from "../../core/settings-manager.ts";
 import { BUILTIN_SLASH_COMMANDS } from "../../core/slash-commands.ts";
 import { getSourcePackageKey, type SourceInfo } from "../../core/source-info.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
@@ -165,7 +165,7 @@ import { reportBug } from "./bug-report.ts";
 import { createChatViewport } from "./chat-viewport.ts";
 import { AgentMessageComponent } from "./components/agent-message.ts";
 import { ArminComponent } from "./components/armin.ts";
-import { AssistantMessageComponent } from "./components/assistant-message.ts";
+import { AssistantMessageComponent, type ThinkingStyle } from "./components/assistant-message.ts";
 import { BashExecutionComponent } from "./components/bash-execution.ts";
 import { BranchSummaryMessageComponent } from "./components/branch-summary-message.ts";
 import { CompactionSummaryMessageComponent } from "./components/compaction-summary-message.ts";
@@ -208,10 +208,12 @@ import {
 import { ThemedText } from "./components/themed-text.ts";
 import { ThinkingSelectorComponent } from "./components/thinking-selector.ts";
 import { ToolExecutionComponent } from "./components/tool-execution.ts";
+import { ToolGroupComponent } from "./components/tool-group.ts";
 import { TreeSelectorComponent } from "./components/tree-selector.ts";
 import { TrustSelectorComponent } from "./components/trust-selector.ts";
 import { UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
+import { WorkingPhaseClock } from "./components/working-phase.ts";
 import { editInExternalEditor } from "./external-editor.ts";
 import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
 import { getModelSearchText } from "./model-search.ts";
@@ -626,6 +628,8 @@ export class InteractiveMode {
 	private workingVisible = true;
 	private workingIndicatorOptions: WorkingIndicatorOptions | undefined = undefined;
 	private readonly defaultWorkingMessage = "Working";
+	/** Thinking and tool phases of the run, shown as the working message in the summary chat style. */
+	private readonly workingPhases = new WorkingPhaseClock(() => this.showWorkingPhase());
 	private readonly defaultHiddenThinkingLabel = "Thinking...";
 	private hiddenThinkingLabel = this.defaultHiddenThinkingLabel;
 
@@ -2635,7 +2639,7 @@ export class InteractiveMode {
 		this.showStatusIndicator(
 			new WorkingStatusIndicator(
 				this.ui,
-				this.workingMessage ?? this.defaultWorkingMessage,
+				this.workingMessage ?? this.workingPhases.getMessage() ?? this.defaultWorkingMessage,
 				this.workingIndicatorOptions,
 				colorFn,
 			),
@@ -2925,7 +2929,9 @@ export class InteractiveMode {
 			setWorkingMessage: (message) => {
 				this.workingMessage = message;
 				if (this.activeStatusIndicator?.kind === "working") {
-					this.activeStatusIndicator.setMessage(message ?? this.defaultWorkingMessage);
+					this.activeStatusIndicator.setMessage(
+						message ?? this.workingPhases.getMessage() ?? this.defaultWorkingMessage,
+					);
 				}
 			},
 			setWorkingVisible: (visible) => this.setWorkingVisible(visible),
@@ -3703,6 +3709,7 @@ export class InteractiveMode {
 		switch (event.type) {
 			case "agent_start":
 				this.pendingTools.clear();
+				this.workingPhases.reset();
 				// Restore main escape handler if retry handler is still active
 				// (retry success event fires later, but we need main handler now)
 				if (this.retryEscapeHandler) {
@@ -3803,10 +3810,15 @@ export class InteractiveMode {
 						this.hiddenThinkingLabel,
 						this.outputPad,
 						this.getMarkdownTransformers(),
+						undefined,
+						undefined,
+						this.thinkingStyle(),
 					);
+					this.streamingComponent.setExpanded(this.toolOutputExpanded);
 					this.streamingMessage = event.message;
 					this.chatContainer.addChild(this.streamingComponent);
 					this.streamingComponent.updateContent(this.streamingMessage, true);
+					this.trackThinkingPhase(this.streamingMessage);
 					this.ui.requestRender();
 				}
 				break;
@@ -3815,26 +3827,15 @@ export class InteractiveMode {
 				if (this.streamingComponent && event.message.role === "assistant") {
 					this.streamingMessage = event.message;
 					this.streamingComponent.updateContent(this.streamingMessage, true);
+					this.trackThinkingPhase(this.streamingMessage);
 
 					for (const content of this.streamingMessage.content) {
 						if (content.type === "toolCall") {
 							if (!this.pendingTools.has(content.id)) {
-								const component = new ToolExecutionComponent(
-									content.name,
+								this.pendingTools.set(
 									content.id,
-									content.arguments,
-									{
-										showImages: this.settingsManager.getShowImages(),
-										imageWidthCells: this.settingsManager.getImageWidthCells(),
-										outputPad: this.outputPad,
-									},
-									this.getRegisteredToolDefinition(content.name),
-									this.ui,
-									this.sessionManager.getCwd(),
+									this.createToolComponent(content.name, content.id, content.arguments),
 								);
-								component.setExpanded(this.toolOutputExpanded);
-								this.chatContainer.addChild(component);
-								this.pendingTools.set(content.id, component);
 							} else {
 								const component = this.pendingTools.get(content.id);
 								if (component) {
@@ -3861,6 +3862,7 @@ export class InteractiveMode {
 						this.streamingMessage.errorMessage = errorMessage;
 					}
 					this.streamingComponent.updateContent(this.streamingMessage, false);
+					this.workingPhases.setThinking(false);
 
 					if (this.streamingMessage.stopReason === "aborted" || this.streamingMessage.stopReason === "error") {
 						if (!errorMessage) {
@@ -3894,25 +3896,13 @@ export class InteractiveMode {
 				break;
 
 			case "tool_execution_start": {
+				// Nested calls are timed too: a script reading files shows as exploring while it reads.
+				if (this.chatLevel() === "medium") this.workingPhases.toolStarted(event.toolCallId, event.toolName);
 				// Nested calls (from codemode scripts) are shown inside their parent's row.
 				if (event.parentToolCallId) break;
 				let component = this.pendingTools.get(event.toolCallId);
 				if (!component) {
-					component = new ToolExecutionComponent(
-						event.toolName,
-						event.toolCallId,
-						event.args,
-						{
-							showImages: this.settingsManager.getShowImages(),
-							imageWidthCells: this.settingsManager.getImageWidthCells(),
-							outputPad: this.outputPad,
-						},
-						this.getRegisteredToolDefinition(event.toolName),
-						this.ui,
-						this.sessionManager.getCwd(),
-					);
-					component.setExpanded(this.toolOutputExpanded);
-					this.chatContainer.addChild(component);
+					component = this.createToolComponent(event.toolName, event.toolCallId, event.args);
 					this.pendingTools.set(event.toolCallId, component);
 				}
 				component.markExecutionStarted();
@@ -3931,6 +3921,7 @@ export class InteractiveMode {
 
 			case "tool_execution_end": {
 				if (event.isError) this.maybeShowInstallChangeWarning();
+				this.workingPhases.toolEnded(event.toolCallId);
 				const component = this.pendingTools.get(event.toolCallId);
 				if (component) {
 					component.updateResult({ ...event.result, isError: event.isError, durationMs: event.durationMs });
@@ -3945,6 +3936,7 @@ export class InteractiveMode {
 					this.ui.terminal.setProgress(false);
 				}
 				this.clearStatusIndicator("working");
+				this.workingPhases.reset();
 				if (this.streamingComponent) {
 					this.chatContainer.removeChild(this.streamingComponent);
 					this.streamingComponent = undefined;
@@ -4315,7 +4307,9 @@ export class InteractiveMode {
 					this.getMarkdownTransformers(),
 					options?.messageId,
 					options?.timestamp,
+					this.thinkingStyle(),
 				);
+				assistantComponent.setExpanded(this.toolOutputExpanded);
 				this.chatContainer.addChild(assistantComponent);
 				break;
 			}
@@ -4372,21 +4366,7 @@ export class InteractiveMode {
 				// Render tool call components
 				for (const content of message.content) {
 					if (content.type === "toolCall") {
-						const component = new ToolExecutionComponent(
-							content.name,
-							content.id,
-							content.arguments,
-							{
-								showImages: this.settingsManager.getShowImages(),
-								imageWidthCells: this.settingsManager.getImageWidthCells(),
-								outputPad: this.outputPad,
-							},
-							this.getRegisteredToolDefinition(content.name),
-							this.ui,
-							this.sessionManager.getCwd(),
-						);
-						component.setExpanded(this.toolOutputExpanded);
-						this.chatContainer.addChild(component);
+						const component = this.createToolComponent(content.name, content.id, content.arguments);
 
 						if (message.stopReason === "aborted" || message.stopReason === "error") {
 							let errorMessage: string;
@@ -5324,6 +5304,7 @@ export class InteractiveMode {
 					terminalTheme: this.themeController.getTerminalTheme(),
 					availableThemes: getAvailableThemes(),
 					hideThinkingBlock: this.hideThinkingBlock,
+					chatVerbosity: this.settingsManager.getChatVerbosity(),
 					mermaidRenderingMode: this.settingsManager.getMermaidRenderingMode(),
 					collapseChangelog: this.settingsManager.getCollapseChangelog(),
 					doubleEscapeAction: this.settingsManager.getDoubleEscapeAction(),
@@ -5359,19 +5340,11 @@ export class InteractiveMode {
 					},
 					onShowImagesChange: (enabled) => {
 						this.settingsManager.setShowImages(enabled);
-						for (const child of this.chatContainer.children) {
-							if (child instanceof ToolExecutionComponent) {
-								child.setShowImages(enabled);
-							}
-						}
+						for (const component of this.toolComponents()) component.setShowImages(enabled);
 					},
 					onImageWidthCellsChange: (width) => {
 						this.settingsManager.setImageWidthCells(width);
-						for (const child of this.chatContainer.children) {
-							if (child instanceof ToolExecutionComponent) {
-								child.setImageWidthCells(width);
-							}
-						}
+						for (const component of this.toolComponents()) component.setImageWidthCells(width);
 					},
 					onAutoResizeImagesChange: (enabled) => {
 						this.settingsManager.setImageAutoResize(enabled);
@@ -5435,6 +5408,11 @@ export class InteractiveMode {
 						this.hideThinkingBlock = hidden;
 						this.settingsManager.setHideThinkingBlock(hidden);
 						this.updateThinkingBlockVisibility();
+					},
+					onChatVerbosityChange: (verbosity) => {
+						this.settingsManager.setChatVerbosity(verbosity);
+						this.rebuildTranscript();
+						this.ui.requestRender();
 					},
 					onMermaidRenderingModeChange: (mode) => {
 						this.settingsManager.setMermaidRenderingMode(mode);
@@ -5587,12 +5565,19 @@ export class InteractiveMode {
 		this.clearStatusIndicator();
 		this.programStatus.reset();
 		this.applyRuntimeSettings();
-		this.renderCurrentSessionState();
 		this.subscribeToAgent();
-		this.catchUpWithRunningSession();
+		this.rebuildTranscript();
 		this.updateEditorBorderColor();
 		this.updateTerminalTitle();
 		this.ui.requestRender();
+	}
+
+	/** Rebuild the transcript from the session and reattach a run in flight, so pending tool calls keep updating. */
+	private rebuildTranscript(): void {
+		// Phases of the run shown before belong to the old view; catching up times the new one afresh.
+		this.workingPhases.reset();
+		this.renderCurrentSessionState();
+		this.catchUpWithRunningSession();
 	}
 
 	/**
@@ -5628,11 +5613,31 @@ export class InteractiveMode {
 			if (component) {
 				component.setArgsComplete();
 				component.markExecutionStarted();
+				if (this.chatLevel() === "medium") this.workingPhases.toolStarted(toolCallId, component.getToolName());
 			}
 		}
 	}
 
 	private addPendingToolComponent(toolName: string, toolCallId: string, args: unknown): ToolExecutionComponent {
+		const component = this.createToolComponent(toolName, toolCallId, args);
+		this.pendingTools.set(toolCallId, component);
+		return component;
+	}
+
+	/** The chat style components are created in: the setting on the main agent, always "high" for a subagent. */
+	private chatLevel(): ChatVerbosity {
+		return this.agentFocus?.focusedId === undefined ? this.settingsManager.getChatVerbosity() : "high";
+	}
+
+	private thinkingStyle(): ThinkingStyle {
+		return this.chatLevel() === "medium" ? "summary" : "full";
+	}
+
+	/**
+	 * Create the row of a model-issued tool call and place it: as its own chat row in the explicit style, in
+	 * the open tool group in the summary style. Callers register it as pending where it is.
+	 */
+	private createToolComponent(toolName: string, toolCallId: string, args: unknown): ToolExecutionComponent {
 		const component = new ToolExecutionComponent(
 			toolName,
 			toolCallId,
@@ -5647,9 +5652,48 @@ export class InteractiveMode {
 			this.sessionManager.getCwd(),
 		);
 		component.setExpanded(this.toolOutputExpanded);
-		this.chatContainer.addChild(component);
-		this.pendingTools.set(toolCallId, component);
+		if (this.chatLevel() === "high") this.chatContainer.addChild(component);
+		else this.openToolGroup().addMember(component);
 		return component;
+	}
+
+	/**
+	 * The group a new tool row joins: the last visible chat child if it is a group, else a new group. Assistant
+	 * messages that draw nothing (only tool calls) are not visible, so they do not close a group. Derived from
+	 * the chat each time, so rebuilds, compaction and retargeting need no reset.
+	 */
+	private openToolGroup(): ToolGroupComponent {
+		const children = this.chatContainer.children;
+		for (let index = children.length - 1; index >= 0; index--) {
+			const child = children[index];
+			if (child instanceof AssistantMessageComponent && !child.hasVisibleContent()) continue;
+			if (child instanceof ToolGroupComponent) return child;
+			break;
+		}
+		const group = new ToolGroupComponent(this.sessionManager.getCwd(), this.ui, this.outputPad);
+		group.setExpanded(this.toolOutputExpanded);
+		this.chatContainer.addChild(group);
+		return group;
+	}
+
+	/** Every tool row of the chat, also those inside tool groups. */
+	private *toolComponents(): Generator<ToolExecutionComponent> {
+		for (const child of this.chatContainer.children) {
+			if (child instanceof ToolExecutionComponent) yield child;
+			else if (child instanceof ToolGroupComponent) yield* child.getMembers();
+		}
+	}
+
+	/** Time the streaming message's thinking while it ends in a thinking block (summary style only). */
+	private trackThinkingPhase(message: AssistantMessage): void {
+		if (this.chatLevel() !== "medium") return;
+		this.workingPhases.setThinking(message.content.at(-1)?.type === "thinking");
+	}
+
+	/** Show the current phase as the working message unless an extension set its own. */
+	private showWorkingPhase(): void {
+		if (this.workingMessage !== undefined || this.activeStatusIndicator?.kind !== "working") return;
+		this.activeStatusIndicator.setMessage(this.workingPhases.getMessage() ?? this.defaultWorkingMessage);
 	}
 
 	private renderAgentsLine(width: number): string | undefined {
@@ -7823,6 +7867,7 @@ export class InteractiveMode {
 			this.ui.terminal.setProgress(false);
 		}
 		this.clearStatusIndicator();
+		this.workingPhases.reset();
 		this.themeController.disableAutoSync();
 		this.clearExtensionTerminalInputListeners();
 		this.footer.dispose();

@@ -17,6 +17,7 @@ import { SETTINGS_DEFAULTS } from "../../../core/settings-defaults.ts";
 import {
 	CACHE_WARMING_MODES,
 	type CacheWarmingMode,
+	type ChatVerbosity,
 	type DefaultProjectTrust,
 	type FullscreenExitOutput,
 	type MermaidRenderingMode,
@@ -82,6 +83,7 @@ export interface SettingsConfig {
 	terminalTheme: TerminalTheme;
 	availableThemes: string[];
 	hideThinkingBlock: boolean;
+	chatVerbosity: ChatVerbosity;
 	mermaidRenderingMode: MermaidRenderingMode;
 	collapseChangelog: boolean;
 	doubleEscapeAction: "fork" | "tree" | "none";
@@ -132,6 +134,7 @@ export interface SettingsCallbacks {
 	onThemeChange: (theme: string) => void;
 	onThemePreview?: (theme: string) => void;
 	onHideThinkingBlockChange: (hidden: boolean) => void;
+	onChatVerbosityChange: (verbosity: ChatVerbosity) => void;
 	onMermaidRenderingModeChange: (mode: MermaidRenderingMode) => void;
 	onCollapseChangelogChange: (collapsed: boolean) => void;
 	onDoubleEscapeActionChange: (action: "fork" | "tree" | "none") => void;
@@ -708,6 +711,14 @@ export class SettingsSelectorComponent extends Container {
 				values: ["true", "false"],
 			},
 			{
+				id: "chat-verbosity",
+				label: "Chat verbosity",
+				description:
+					"high: every tool call and thought in full; medium: groups tool calls and thoughts into summary lines, responses stay visible. Subagent chats always show full detail",
+				currentValue: config.chatVerbosity,
+				values: ["high", "medium"],
+			},
+			{
 				id: "mermaid-rendering",
 				label: "Mermaid diagrams",
 				description: "Render Mermaid code blocks as Unicode diagrams",
@@ -1110,6 +1121,9 @@ export class SettingsSelectorComponent extends Container {
 						break;
 					case "hide-thinking":
 						callbacks.onHideThinkingBlockChange(newValue === "true");
+						break;
+					case "chat-verbosity":
+						callbacks.onChatVerbosityChange(newValue as ChatVerbosity);
 						break;
 					case "mermaid-rendering":
 						callbacks.onMermaidRenderingModeChange(newValue as MermaidRenderingMode);

@@ -96,6 +96,8 @@ export interface CodemodeNestedCall {
 	name: string;
 	/** Compact JSON of the arguments, truncated for display. */
 	args: string;
+	/** Raw target (path, pattern, command line) computed from the full arguments; `args` is a truncated preview. */
+	target?: string;
 	status: CodemodeNestedCallStatus;
 	durationMs?: number;
 	/** Error text, truncated for display. */

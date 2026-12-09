@@ -17,6 +17,7 @@ Add `"$schema": "https://pi.dev/schemas/settings.schema.json"` to `settings.json
 | `thinkingBudgets` | object | Built-in budgets | Token budgets for `minimal`, `low`, `medium`, and `high` thinking levels. |
 | `enabledModels` | `string[]` | All available models | Model patterns used for startup selection and model cycling. Uses the same format as `--models`. |
 | `hideThinkingBlock` | boolean | `false` | Hide thinking blocks in the transcript. |
+| `chatVerbosity` | `"high" \| "medium"` | `"medium"` | `"high"` shows every tool call and thought in full. `"medium"` groups tool calls and thoughts into summary lines; responses stay visible. Subagent chats always show full detail. |
 | `notices.cacheMisses` | boolean | `false` | Show a notice when a response re-bills a significant part of the prompt cache, such as after a model switch or an idle gap. |
 | `notices.cacheWarming` | boolean | `false` | Show the cost of cache warming requests. |
 | `notices.compactionCosts` | boolean | `false` | Show the cost of compactions and branch summaries. |

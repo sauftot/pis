@@ -12,6 +12,7 @@ import { DEFAULT_HTTP_IDLE_TIMEOUT_MS, parseHttpIdleTimeoutMs } from "./http-dis
 import { SETTINGS_DEFAULTS } from "./settings-defaults.ts";
 import type {
 	CacheWarmingMode,
+	ChatVerbosity,
 	CompactionModelOverride,
 	DefaultProjectTrust,
 	FullscreenExitOutput,
@@ -30,6 +31,7 @@ import type {
 export type {
 	BranchSummarySettings,
 	CacheWarmingMode,
+	ChatVerbosity,
 	CodemodeMode,
 	CodemodeSettings,
 	CompactionModelOverride,
@@ -1097,6 +1099,16 @@ export class SettingsManager {
 	setHideThinkingBlock(hide: boolean): void {
 		this.globalSettings.hideThinkingBlock = hide;
 		this.markModified("hideThinkingBlock");
+		this.save();
+	}
+
+	getChatVerbosity(): ChatVerbosity {
+		return this.settings.chatVerbosity === "high" ? "high" : SETTINGS_DEFAULTS.chatVerbosity;
+	}
+
+	setChatVerbosity(verbosity: ChatVerbosity): void {
+		this.globalSettings.chatVerbosity = verbosity;
+		this.markModified("chatVerbosity");
 		this.save();
 	}
 

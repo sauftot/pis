@@ -569,6 +569,30 @@ describe("SettingsManager", () => {
 		});
 	});
 
+	describe("chatVerbosity", () => {
+		it("defaults to medium and persists high", async () => {
+			const manager = SettingsManager.create(projectDir, agentDir);
+
+			expect(manager.getChatVerbosity()).toBe("medium");
+
+			manager.setChatVerbosity("high");
+			await manager.flush();
+
+			expect(manager.getChatVerbosity()).toBe("high");
+			const savedSettings = JSON.parse(readFileSync(join(agentDir, "settings.json"), "utf-8"));
+			expect(savedSettings.chatVerbosity).toBe("high");
+			expect(SettingsManager.create(projectDir, agentDir).getChatVerbosity()).toBe("high");
+		});
+
+		it("falls back to medium for unsupported values", () => {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ chatVerbosity: "low" }));
+
+			const manager = SettingsManager.create(projectDir, agentDir);
+
+			expect(manager.getChatVerbosity()).toBe("medium");
+		});
+	});
+
 	describe("TUI mode", () => {
 		it("defaults to fullscreen and persists regular mode", async () => {
 			const manager = SettingsManager.create(projectDir, agentDir);

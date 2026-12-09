@@ -208,6 +208,33 @@ export class ToolExecutionComponent extends Container {
 		this.updateDisplay();
 	}
 
+	/** Name of the tool this row shows. */
+	getToolName(): string {
+		return this.toolName;
+	}
+
+	/** Latest arguments of the call, possibly partial while they stream. */
+	getArgs(): unknown {
+		return this.args;
+	}
+
+	/** `running` until a final result arrives, then `error` for an error result, else `ok`. */
+	getStatus(): "running" | "ok" | "error" {
+		if (this.isPartial) return "running";
+		return this.result?.isError ? "error" : "ok";
+	}
+
+	/** Details of the latest result, partial or final; undefined before any result. */
+	getResultDetails(): unknown {
+		return this.result?.details;
+	}
+
+	/** First text block of a final error result; undefined otherwise. */
+	getErrorText(): string | undefined {
+		if (this.getStatus() !== "error") return undefined;
+		return this.result?.content.find((block) => block.type === "text")?.text;
+	}
+
 	setExpanded(expanded: boolean): void {
 		this.expanded = expanded;
 		this.updateDisplay();

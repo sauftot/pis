@@ -34,6 +34,7 @@ export const SETTINGS_DEFAULTS = {
 		defaultRuntime: "in-process",
 	},
 	hideThinkingBlock: false,
+	chatVerbosity: "medium",
 	quietStartup: false,
 	defaultProjectTrust: "ask",
 	collapseChangelog: false,
