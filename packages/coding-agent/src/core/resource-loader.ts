@@ -267,7 +267,10 @@ export function loadProjectContextFiles(options: {
 	const resolvedAgentDir = resolvePath(options.agentDir);
 
 	const contextFiles: Array<{ path: string; content: string }> = [];
-	const seenPaths = new Set<string>();
+	// Keyed by real path and platform casing: the agent dir can name an ancestor's
+	// file through a symlink or, on Windows, in different casing (`C:\Temp\demo`
+	// vs `C:\Temp\Demo`), and the same file must be injected only once.
+	const seenPathKeys = new Set<string>();
 
 	// The first agent dir layer with a context file: pis's own, else pi's.
 	const globalContext =
@@ -276,7 +279,7 @@ export function loadProjectContextFiles(options: {
 			.find((file) => file !== null) ?? null;
 	if (globalContext) {
 		contextFiles.push(globalContext);
-		seenPaths.add(globalContext.path);
+		seenPathKeys.add(getResourcePathKey(globalContext.path));
 	}
 
 	const ancestorContextFiles: Array<{ path: string; content: string }> = [];
@@ -292,9 +295,12 @@ export function loadProjectContextFiles(options: {
 			shadowedContextFile !== undefined &&
 			contextFile !== null &&
 			pathsEqual(join(canonicalizePath(currentDir), basename(contextFile.path)), shadowedContextFile);
-		if (contextFile && !isShadowed && !seenPaths.has(contextFile.path)) {
-			ancestorContextFiles.unshift(contextFile);
-			seenPaths.add(contextFile.path);
+		if (contextFile && !isShadowed) {
+			const pathKey = getResourcePathKey(contextFile.path);
+			if (!seenPathKeys.has(pathKey)) {
+				ancestorContextFiles.unshift(contextFile);
+				seenPathKeys.add(pathKey);
+			}
 		}
 
 		const parentDir = dirname(currentDir);

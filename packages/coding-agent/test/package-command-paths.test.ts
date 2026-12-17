@@ -6,6 +6,7 @@ import {
 	readFileSync,
 	realpathSync,
 	rmSync,
+	statSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -1254,6 +1255,66 @@ else {
 		}
 	});
 
+	it.skipIf(process.platform === "win32")("keeps a Bun shebang in the launcher across a bun self-update", async () => {
+		const bunHome = join(tempDir, "bun-home");
+		const globalRoot = join(bunHome, "install", "global", "node_modules");
+		const selfPackageDir = join(globalRoot, ...PACKAGE_NAME.split("/"));
+		const launcherPath = join(selfPackageDir, "dist", "bundle", "cli.js");
+		const cachedLauncherPath = join(tempDir, "bun-cache-cli.js");
+		const fakeBinDir = join(tempDir, "bin");
+		const recordPath = join(tempDir, "bun-record.json");
+		mkdirSync(join(selfPackageDir, "dist", "bundle"), { recursive: true });
+		mkdirSync(fakeBinDir, { recursive: true });
+		writeFileSync(
+			join(selfPackageDir, "package.json"),
+			JSON.stringify({ name: PACKAGE_NAME, version: VERSION, bin: { [APP_NAME]: "dist/bundle/cli.js" } }),
+		);
+		writeFileSync(launcherPath, "#!/usr/bin/env bun\nold();\n");
+		chmodSync(launcherPath, 0o755);
+		// The fake reinstall hardlinks the launcher from a cache file, as bun does on Linux.
+		const fakeBunPath = join(fakeBinDir, "bun");
+		writeFileSync(
+			fakeBunPath,
+			`#!/bin/sh
+if [ "$1" = "pm" ]; then printf '%s\\n' '${join(bunHome, "bin")}'; exit 0; fi
+printf '%s' "$*" > '${recordPath}'
+printf '#!/usr/bin/env node\\nnew();\\n' > '${cachedLauncherPath}'
+chmod 755 '${cachedLauncherPath}'
+rm -f '${launcherPath}'
+ln '${cachedLauncherPath}' '${launcherPath}'
+`,
+		);
+		chmodSync(fakeBunPath, 0o755);
+		process.env.PATH = `${fakeBinDir}${delimiter}${process.env.PATH ?? ""}`;
+		process.env.PI_PACKAGE_DIR = selfPackageDir;
+		Object.defineProperty(process, "execPath", { value: join(selfPackageDir, "node"), configurable: true });
+		const targetVersion = getNewerPatchVersion();
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => Response.json({ version: targetVersion })),
+		);
+
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+		try {
+			await expect(runPackageCommandDirectly(["update", "--self"])).resolves.toBeUndefined();
+
+			expect(process.exitCode).toBeUndefined();
+			expect(errorSpy).not.toHaveBeenCalled();
+			expect(readFileSync(recordPath, "utf-8")).toContain(`install -g`);
+			expect(readFileSync(launcherPath, "utf-8")).toBe("#!/usr/bin/env bun\nnew();\n");
+			expect(statSync(launcherPath).mode & 0o777).toBe(0o755);
+			expect(readFileSync(cachedLauncherPath, "utf-8")).toBe("#!/usr/bin/env node\nnew();\n");
+			const stdout = logSpy.mock.calls.map(([message]) => String(message)).join("\n");
+			expect(stdout).toContain(`Kept #!/usr/bin/env bun in ${launcherPath}`);
+			expect(stdout).toContain(`Updated ${APP_NAME} from ${VERSION} to ${targetVersion}`);
+		} finally {
+			logSpy.mockRestore();
+			errorSpy.mockRestore();
+		}
+	});
+
 	it("prints a pnpm metadata hint when self-update fails", async () => {
 		const globalRoot = join(tempDir, "pnpm", "global", "v11");
 		const selfPackageDir = join(globalRoot, "node_modules", "@earendil-works", "pi-coding-agent");
@@ -1291,7 +1352,7 @@ else {
 			expect(stdout).not.toContain(`Updated ${APP_NAME} `);
 			expect(stderr).toContain("exited with code 23");
 			expect(stderr).toContain("If pnpm reports missing package versions");
-			expect(stderr).toContain("Run `pnpm store prune` and retry `pi update --self`.");
+			expect(stderr).toContain(`Run \`pnpm store prune\` and retry \`${APP_NAME} update --self\`.`);
 		} finally {
 			logSpy.mockRestore();
 			errorSpy.mockRestore();
