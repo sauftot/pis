@@ -241,12 +241,57 @@
             "type": "string"
           },
           "description": "Models the task tool's model field may choose, as model patterns such as haiku or anthropic/claude-haiku-4-5. Unset allows any authenticated model. An empty list allows none."
+        },
+        "subagentSkills": {
+          "type": "boolean",
+          "description": "Load skills into subagents by default. Individual agent definitions can override this.",
+          "default": false
+        },
+        "subagentMcp": {
+          "type": "boolean",
+          "description": "Enable configured MCP servers for subagents by default. Individual agent definitions can override this.",
+          "default": false
+        },
+        "defaultRuntime": {
+          "anyOf": [
+            {
+              "type": "string",
+              "const": "in-process"
+            },
+            {
+              "type": "string",
+              "const": "rpc"
+            }
+          ],
+          "description": "Default subagent execution runtime: \"in-process\" (fast, focusable) or \"rpc\" (subprocess/remote isolation).",
+          "default": "in-process"
+        },
+        "rpcCommand": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Optional command prefix used to launch RPC subagents (for example [\"ssh\", \"devbox\", \"pis\"]). Defaults to the local pis CLI."
         }
       }
     },
     "hideThinkingBlock": {
       "type": "boolean",
       "default": false
+    },
+    "chatVerbosity": {
+      "anyOf": [
+        {
+          "type": "string",
+          "const": "high"
+        },
+        {
+          "type": "string",
+          "const": "medium"
+        }
+      ],
+      "description": "\"high\" shows every tool call and thought in full; \"medium\" aggregates consecutive tool calls of the same kind into summary lines and omits thinking from the chat, showing only user-facing messages. Subagent chats always use \"high\".",
+      "default": "medium"
     },
     "externalEditor": {
       "type": "string",

@@ -341,7 +341,7 @@ export const SettingsSchema = Type.Object(
 		chatVerbosity: Type.Optional(
 			Type.Union([Type.Literal("high"), Type.Literal("medium")], {
 				description:
-					'"high" shows every tool call and thought in full; "medium" groups tool calls and thoughts into summary lines. Subagent chats always use "high".',
+					'"high" shows every tool call and thought in full; "medium" aggregates consecutive tool calls of the same kind into summary lines and omits thinking from the chat, showing only user-facing messages. Subagent chats always use "high".',
 				default: SETTINGS_DEFAULTS.chatVerbosity,
 			}),
 		),

@@ -3827,7 +3827,6 @@ export class InteractiveMode {
 						undefined,
 						this.thinkingStyle(),
 					);
-					this.streamingComponent.setExpanded(this.toolOutputExpanded);
 					this.streamingMessage = event.message;
 					this.chatContainer.addChild(this.streamingComponent);
 					this.streamingComponent.updateContent(this.streamingMessage, true);
@@ -4322,7 +4321,6 @@ export class InteractiveMode {
 					options?.timestamp,
 					this.thinkingStyle(),
 				);
-				assistantComponent.setExpanded(this.toolOutputExpanded);
 				this.chatContainer.addChild(assistantComponent);
 				break;
 			}
@@ -5643,7 +5641,7 @@ export class InteractiveMode {
 	}
 
 	private thinkingStyle(): ThinkingStyle {
-		return this.chatLevel() === "medium" ? "summary" : "full";
+		return this.chatLevel() === "medium" ? "omit" : "full";
 	}
 
 	/**

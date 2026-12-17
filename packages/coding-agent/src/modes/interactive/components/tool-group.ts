@@ -17,8 +17,8 @@ import type { ToolExecutionComponent } from "./tool-execution.ts";
 type ActivityKind = ToolActivity["kind"];
 
 /**
- * Counts of one kind across the group, in the order its activities appeared. Files (explore and edit) count
- * once per distinct path; searches, commands, tasks and tools count once per call.
+ * Counts of one consecutive run of activities of the same kind. Files (explore and edit) count once per distinct
+ * path within the run; searches, commands, tasks and tools count once per call.
  */
 interface KindSummary {
 	kind: ActivityKind;
@@ -49,7 +49,7 @@ interface GroupLayout {
 	lines: string[];
 }
 
-/** Owns consecutive tool rows: draws one summary line per activity kind, or, expanded, the rows behind a gutter. */
+/** Owns consecutive tool rows: draws one summary line per consecutive run of the same kind, or the rows behind a gutter. */
 export class ToolGroupComponent implements Component {
 	private readonly cwd: string;
 	private readonly ui: TUI;
@@ -210,12 +210,12 @@ export class ToolGroupComponent implements Component {
 }
 
 function summarize(activities: readonly ToolActivity[]): KindSummary[] {
-	const byKind = new Map<ActivityKind, KindSummary>();
+	const runs: KindSummary[] = [];
 	for (const activity of activities) {
-		let summary = byKind.get(activity.kind);
-		if (!summary) {
+		let summary = runs.at(-1);
+		if (!summary || summary.kind !== activity.kind) {
 			summary = { kind: activity.kind, files: new Map(), calls: 0, failedCalls: 0, targets: [], running: false };
-			byKind.set(activity.kind, summary);
+			runs.push(summary);
 		}
 		if (activity.status === "running") summary.running = true;
 		if (activity.kind === "edit" || (activity.kind === "explore" && activity.explore === "file")) {
@@ -228,7 +228,7 @@ function summarize(activities: readonly ToolActivity[]): KindSummary[] {
 			if (activity.status === "error") summary.failedCalls++;
 		}
 	}
-	return [...byKind.values()];
+	return runs;
 }
 
 /** A path counts as running while any of its calls runs, else as failed if any of its calls failed. */

@@ -4,7 +4,7 @@
 
 ### Added
 
-- Added the `chatVerbosity` setting (`/settings` -> Chat verbosity). The new default, `medium`, groups consecutive tool calls of the main chat into summary lines (`Explored 3 files`, `Edited 1 file`, `Ran 2 commands`), shows each thinking run as one `Thought for 4s` line, and names the running phase in the working indicator (`Thinking... 12s`, `Running command... 18s`). Failures stay visible in the summary; Ctrl+O or a click expands a group to the full rows. `high` keeps one row per tool call. A focused subagent's chat always uses `high`. See [settings](docs/settings.md)
+- Added the `chatVerbosity` setting (`/settings` -> Chat verbosity). The new default, `medium`, aggregates consecutive tool calls of the same kind in the main chat into summary lines (`Ran 8 commands`, `Edited 2 files`, `Ran 2 commands`), omits thinking blocks from the chat so only messages to the user appear between tool summaries, and names the running phase in the working indicator (`Thinking... 12s`, `Running command... 18s`). Failures stay visible in the summary; Ctrl+O or a click expands a group to the full rows. `high` keeps one row per tool call and full thinking visibility. A focused subagent's chat always uses `high`. See [settings](docs/settings.md)
 
 ## [1.10.0] - 2026-12-11
 

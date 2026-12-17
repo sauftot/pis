@@ -2,7 +2,7 @@
 
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/compat";
+import { fauxAssistantMessage, fauxText, fauxThinking, fauxToolCall } from "@earendil-works/pi-ai/compat";
 import type { Container } from "@earendil-works/pi-tui";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { VirtualTerminal } from "../../../../tui/test/virtual-terminal.ts";
@@ -166,6 +166,81 @@ describe("summary chat style", () => {
 				"row(bash)",
 				"text",
 			]);
+		});
+
+		it("omits thinking across turns and aggregates consecutive runs of the same kind", async () => {
+			const thinkingTurns: Respond[] = [
+				() =>
+					fauxAssistantMessage(
+						[
+							fauxThinking("first thought"),
+							fauxToolCall("bash", { command: "echo 1" }),
+							fauxToolCall("bash", { command: "echo 2" }),
+						],
+						{ stopReason: "toolUse" },
+					),
+				() =>
+					fauxAssistantMessage([fauxThinking("second thought"), fauxToolCall("bash", { command: "echo 3" })], {
+						stopReason: "toolUse",
+					}),
+				() =>
+					fauxAssistantMessage(
+						[
+							fauxThinking("edit thought"),
+							fauxToolCall("write", { path: "c.txt", content: "c" }),
+							fauxToolCall("write", { path: "d.txt", content: "d" }),
+						],
+						{ stopReason: "toolUse" },
+					),
+				() =>
+					fauxAssistantMessage([fauxThinking("verify thought"), fauxToolCall("bash", { command: "echo 4" })], {
+						stopReason: "toolUse",
+					}),
+				() =>
+					fauxAssistantMessage(
+						[
+							fauxThinking("comment thought"),
+							fauxText("Halfway there"),
+							fauxToolCall("bash", { command: "echo 5" }),
+						],
+						{ stopReason: "toolUse" },
+					),
+				() => fauxAssistantMessage([fauxThinking("final thought"), fauxText("Finished cleanly")]),
+			];
+
+			for (const hideThinkingBlock of [false, true]) {
+				const ui = await start({ agentsEnabled: false, responses: thinkingTurns });
+				if (hideThinkingBlock) {
+					ui.booted.runtime.session.settingsManager.setHideThinkingBlock(true);
+					Reflect.set(ui.mode, "hideThinkingBlock", true);
+				}
+				ui.type("run everything");
+				await ui.waitForScreen("Finished cleanly");
+				await ui.waitIdle();
+
+				expect(chatShape(ui.mode)).toEqual([
+					"empty",
+					"group(bash,bash,bash,write,write,bash)",
+					"empty",
+					"empty",
+					"empty",
+					"text",
+					"group(bash)",
+					"text",
+				]);
+
+				const transcript = chatContainer(ui.mode).render(120).map(stripAnsi).join("\n");
+				expect(transcript).not.toContain("Thinking...");
+				expect(transcript).not.toContain("Thought");
+				expect(transcript).not.toContain("first thought");
+				expect(transcript).not.toContain("final thought");
+				expect(transcript).toContain("● Ran 3 commands (echo 1 · echo 2 · echo 3)");
+				expect(transcript).toContain("● Edited 2 files (c.txt · d.txt)");
+				expect(transcript).toContain("● Ran 1 command (echo 4)");
+				expect(transcript).toContain("Halfway there");
+				expect(transcript).toContain("● Ran 1 command (echo 5)");
+				expect(transcript).toContain("Finished cleanly");
+			}
 		});
 	});
 

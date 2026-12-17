@@ -1,8 +1,8 @@
 # pis: summary chat style for the main chat (spec)
 
-Goal: the main chat reads like Antigravity CLI's default view. Consecutive tool calls collapse into one summary line (`Explored 3 files`, `Edited 1 file`, `Ran 2 commands`), thinking collapses into one `Thought for 4s` line, and the assistant's prose stays fully visible. Subagent chats keep today's explicit tool rows.
+Goal: the main chat reads like Antigravity CLI's default view. Consecutive tool calls of the same kind aggregate into one summary line (`Ran 8 commands`, `Edited 2 files`, `Ran 2 commands`), thinking blocks are never output in the chat (only messages to the user appear between tool summaries), and the assistant's prose stays fully visible. Subagent chats keep today's explicit tool rows.
 
-Status: implemented (steps 1 to 7). Carry-over: persisted thinking duration (5.4). Not covered here: Antigravity's approval prompts and diff panels (pis keeps its auto mode and asks for no confirmation).
+Status: implemented (steps 1 to 7), updated per spec change (thinking omitted in `medium`, consecutive-kind run aggregation). Not covered here: Antigravity's approval prompts and diff panels (pis keeps its auto mode and asks for no confirmation).
 
 ## 1. Problem
 
@@ -73,15 +73,15 @@ Inferred, not shown in a screenshot: the exact wording of in-flight verbs, how a
 
 **D4. One factory for tool components.** The four creation sites collapse into `createToolComponent(toolName, toolCallId, args)`. In `high` it adds the component to `chatContainer` as today. In `medium` it adds it to the open group (D5). This is required, not optional: without it the grouping rule would be written four times.
 
-**D5. Group boundary is stateless.** A new tool component joins the last visible child of `chatContainer` if that child is a `ToolGroupComponent`; otherwise it starts a new group. "Visible" skips an `AssistantMessageComponent` with no visible text or thinking (new method `hasVisibleContent()`). Example, three turns:
+**D5. Group boundary is stateless.** A new tool component joins the last visible child of `chatContainer` if that child is a `ToolGroupComponent`; otherwise it starts a new group. "Visible" skips an `AssistantMessageComponent` with no visible user-facing content (new method `hasVisibleContent()`), including thinking-only turns because thinking is omitted in `medium`. Example, three turns:
 
 ```
-A1 text "Let me look"   -> shown
-  read, grep            -> group G1
-A2 only tool calls      -> invisible, skipped
-  edit                  -> joins G1
-A3 text "Now test"      -> shown, closes G1
-  bash                  -> group G2
+A1 text "Let me look"        -> shown
+  read, grep                 -> group G1
+A2 thinking + only tool calls -> invisible, skipped
+  edit                       -> joins G1
+A3 text "Now test"           -> shown, closes G1
+  bash                       -> group G2
 ```
 
 No `openGroup` field means no state to reset on rebuild, compaction or retarget.
@@ -106,7 +106,7 @@ A tagged union `ToolActivity = { kind: "explore"|"edit"|"run"|"delegate"|"other"
 
 ### 5.2 Summary lines (`ToolGroupComponent`, collapsed)
 
-One line per kind, in order of first appearance in the group, counts merged across the group. Files (explore-file and edit) count once per distinct path: a file read twice is `1 file`, running while any of its calls runs, failed if any of its calls failed. Searches, commands, tasks and tools count calls.
+One line per **consecutive run of the same kind**, in chronological order. Consecutive calls of the same kind aggregate into one line, even across thinking-only turns; switching to another kind starts a new line (so 8 commands, then 2 edits, then 2 commands render as `Ran 8 commands`, `Edited 2 files`, `Ran 2 commands`). Within a run, files (explore-file and edit) count once per distinct path: a file read twice consecutively is `1 file`, running while any of its calls runs, failed if any of its calls failed. Searches, commands, tasks and tools count calls.
 
 | kind | running | done | detail in parentheses |
 |---|---|---|---|
@@ -130,9 +130,7 @@ Same summary lines, then every member in call order behind a `│ ` gutter (dim)
 
 ### 5.4 Thinking
 
-In `medium`, a thinking run renders as one line, `● Thought for 4s`, `dim`, followed by the usual blank line and the response. Click or Ctrl+O shows the full text. Implementation: `AssistantMessageComponent` gets a `thinkingStyle: "full" | "summary"` option. `summary` reuses the existing hidden-run path (one label line, click override), with the label built from the duration. `hideThinkingBlock: true` keeps winning: it hides as today.
-
-Duration: not stored in `AssistantMessage`. The component stamps the time it first sees a non-empty thinking block and the time the next block (text or tool call) appears, per run index. Live runs show `Thought for 4s`; a transcript loaded from disk shows `Thought` with no duration. Persisting the duration needs a pi-ai type change and is carried over, not part of this spec.
+In `medium`, thinking blocks are **never** output in the chat transcript — no thinking text, no `Thinking...` hidden label, and no `Thought for Ns` header, regardless of `hideThinkingBlock` or Ctrl+O. Only user-facing assistant messages (text and truncation/abort/error notices) render, so thinking-only tool turns never break consecutive tool call aggregation. Implementation: `AssistantMessageComponent` gets a `thinkingStyle: "full" | "omit"` option; `"medium"` passes `"omit"`, while `"high"` and focused subagent chats pass `"full"` (preserving `hideThinkingBlock` and click-to-toggle).
 
 ### 5.5 What stays fully visible in `medium`
 
@@ -165,10 +163,10 @@ As built (`components/working-phase.ts`): the label follows the call's activity 
 Follow `test/tool-execution-component.test.ts` and `test/codemode-renderer.test.ts`; the interactive suite uses `test/suite/harness.ts` with the faux provider.
 
 - `tool-activity.test.ts`: classification table, codemode expansion, script with no nested calls, unknown tool, error status.
-- `tool-group.test.ts`: summary text for each kind and tense, truncation at narrow widths keeps verb and count, hint on the last line only, red bullet and error line, expanded gutter layout, `setExpanded`, click toggle.
-- Grouping rule: the three-turn example in D5, group closed by visible text, not closed by an invisible assistant message, rebuild from a session file gives the same groups as live streaming.
+- `tool-group.test.ts`: summary text for each kind and tense, consecutive-kind run aggregation (e.g. `Ran 8 commands` / `Edited 2 files` / `Ran 2 commands`), truncation at narrow widths keeps verb and count, hint on the last line only, red bullet and error line, expanded gutter layout, `setExpanded`, click toggle.
+- Grouping rule: the three-turn example in D5, group closed by visible text, not closed by an invisible or thinking-only assistant message (regardless of `hideThinkingBlock`), rebuild from a session file gives the same groups as live streaming.
 - Focus: focusing a subagent renders `high` rows; returning to main renders groups again.
-- `AssistantMessageComponent`: summary thinking line, duration, `hideThinkingBlock` still wins, click and Ctrl+O expand.
+- `AssistantMessageComponent`: `omit` thinking style never outputs thinking (with `hideThinkingBlock` true or false), keeps user-facing text and error notices, and `hasVisibleContent()` returns `false` for thinking-only messages.
 - Regression: toggling `chatVerbosity` with a pending tool call keeps that call updating.
 - Existing `high` tests must pass unchanged. That is the check that D3 left `ToolExecutionComponent` alone.
 

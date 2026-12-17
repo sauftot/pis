@@ -25,11 +25,8 @@ interface MarkdownSlot {
 	markdown: Markdown;
 }
 
-/** How a thinking run renders: "full" shows its text, "summary" shows one "Thought for 4s" line until expanded. */
-export type ThinkingStyle = "full" | "summary";
-
-/** When this component saw a thinking run start and end while streaming. */
-type ThinkingTiming = { kind: "running"; startedAt: number } | { kind: "done"; startedAt: number; endedAt: number };
+/** How thinking blocks render: "full" follows hideThinkingBlock, "omit" never outputs thinking in the chat. */
+export type ThinkingStyle = "full" | "omit";
 
 /**
  * Component that renders a complete assistant message
@@ -48,9 +45,6 @@ export class AssistantMessageComponent extends Container {
 	private timestamp?: string;
 	private thinkingVisibilityOverrides = new Map<number, boolean>();
 	private thinkingStyle: ThinkingStyle;
-	private expanded = false;
-	// Keyed by thinking run index. Not stored in the message, so a message first seen complete has no timing.
-	private thinkingTimings = new Map<number, ThinkingTiming>();
 	private markdownSlots: MarkdownSlot[] = [];
 	private zoneLines?: { source: readonly string[]; lines: string[] };
 
@@ -100,7 +94,7 @@ export class AssistantMessageComponent extends Container {
 		}
 	}
 
-	/** Switch between full thinking text and one summary line per thinking run. */
+	/** Switch between rendering thinking blocks ("full") and omitting them completely ("omit"). */
 	setThinkingStyle(style: ThinkingStyle): void {
 		this.thinkingStyle = style;
 		this.thinkingVisibilityOverrides.clear();
@@ -109,18 +103,7 @@ export class AssistantMessageComponent extends Container {
 		}
 	}
 
-	/** Global expand (Ctrl+O): in the summary style, expanded shows the full thinking text of every run. */
-	setExpanded(expanded: boolean): void {
-		if (expanded === this.expanded) return;
-		this.expanded = expanded;
-		if (this.thinkingStyle !== "summary" || this.hideThinkingBlock) return;
-		this.thinkingVisibilityOverrides.clear();
-		if (this.lastMessage) {
-			this.updateContent(this.lastMessage);
-		}
-	}
-
-	/** True when render() draws any line for the current message; a message with only tool calls draws none. */
+	/** True when render() draws any line for the current message; tool-only or omitted-thinking messages draw none. */
 	hasVisibleContent(): boolean {
 		return this.contentContainer.children.length > 0;
 	}
@@ -210,6 +193,9 @@ export class AssistantMessageComponent extends Container {
 					),
 				);
 			} else if (content.type === "thinking") {
+				if (this.thinkingStyle === "omit") {
+					continue;
+				}
 				const thinkingBlocks: string[] = [];
 				for (; i < message.content.length; i++) {
 					const thinkingContent = message.content[i];
@@ -221,7 +207,6 @@ export class AssistantMessageComponent extends Container {
 						thinkingBlocks.push(thinking);
 					}
 				}
-				const followedByBlock = i < message.content.length;
 				i--;
 
 				if (thinkingBlocks.length === 0) {
@@ -229,25 +214,14 @@ export class AssistantMessageComponent extends Container {
 				}
 
 				const runIndex = thinkingRunIndex++;
-				this.stampThinkingTiming(runIndex, followedByBlock);
-				// hideThinkingBlock wins over the summary style: such runs hide with the configured label, as in "full".
-				const summary = this.thinkingStyle === "summary" && !this.hideThinkingBlock;
-				const hidden =
-					this.thinkingVisibilityOverrides.get(runIndex) ??
-					(this.hideThinkingBlock || (summary && !this.expanded));
+				const hidden = this.thinkingVisibilityOverrides.get(runIndex) ?? this.hideThinkingBlock;
 				// A hidden run with an empty label renders nothing, including no spacing.
-				if (hidden && !summary && !this.hiddenThinkingLabel.trim()) {
+				if (hidden && !this.hiddenThinkingLabel.trim()) {
 					continue;
 				}
 				const thinking = thinkingBlocks.join("\n\n");
 				const thinkingComponent = hidden
-					? new Text(
-							summary
-								? theme.fg("dim", `● ${this.thinkingSummaryLabel(runIndex)}`)
-								: theme.italic(theme.fg("thinkingText", this.hiddenThinkingLabel)),
-							this.outputPad,
-							0,
-						)
+					? new Text(theme.italic(theme.fg("thinkingText", this.hiddenThinkingLabel)), this.outputPad, 0)
 					: markdownBlock(
 							"thinking",
 							thinking,
@@ -311,30 +285,4 @@ export class AssistantMessageComponent extends Container {
 			}
 		}
 	}
-
-	/** Stamp a run's start when first seen while streaming, and its end when a later block appears or the stream ends. */
-	private stampThinkingTiming(runIndex: number, followedByBlock: boolean): void {
-		let timing = this.thinkingTimings.get(runIndex);
-		if (!timing) {
-			if (!this.isStreaming) return;
-			timing = { kind: "running", startedAt: Date.now() };
-			this.thinkingTimings.set(runIndex, timing);
-		}
-		if (timing.kind === "running" && (followedByBlock || !this.isStreaming)) {
-			this.thinkingTimings.set(runIndex, { kind: "done", startedAt: timing.startedAt, endedAt: Date.now() });
-		}
-	}
-
-	private thinkingSummaryLabel(runIndex: number): string {
-		const timing = this.thinkingTimings.get(runIndex);
-		if (!timing) return "Thought";
-		if (timing.kind === "running") return "Thinking...";
-		return `Thought for ${formatThinkingDuration(timing.endedAt - timing.startedAt)}`;
-	}
-}
-
-function formatThinkingDuration(ms: number): string {
-	const seconds = Math.max(1, Math.round(ms / 1000));
-	if (seconds < 60) return `${seconds}s`;
-	return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }

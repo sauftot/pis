@@ -714,7 +714,7 @@ export class SettingsSelectorComponent extends Container {
 				id: "chat-verbosity",
 				label: "Chat verbosity",
 				description:
-					"high: every tool call and thought in full; medium: groups tool calls and thoughts into summary lines, responses stay visible. Subagent chats always show full detail",
+					"high: every tool call and thought in full; medium: aggregates consecutive tool calls of the same kind into summary lines and omits thinking, showing only messages to the user. Subagent chats always show full detail",
 				currentValue: config.chatVerbosity,
 				values: ["high", "medium"],
 			},

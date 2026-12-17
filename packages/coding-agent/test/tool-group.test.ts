@@ -55,13 +55,13 @@ describe("ToolGroupComponent", () => {
 	});
 
 	describe("summary lines", () => {
-		test("renders one line per kind with done verbs, counts and targets", () => {
+		test("renders one line per consecutive kind run with done verbs, counts and targets", () => {
 			const calls = [
 				member("read", { path: "/work/project/a.ts" }),
-				member("bash", { command: "git status\necho" }),
 				member("read", { path: "b.ts" }),
-				member("edit", { path: "demo.py", edits: [] }),
+				member("bash", { command: "git status\necho" }),
 				member("bash", { command: "git log -n 3" }),
+				member("edit", { path: "demo.py", edits: [] }),
 				member("task", { tasks: [{ name: "Scout", task: "look" }] }),
 				member("mcp__docs__search", { query: "x" }),
 			];
@@ -73,6 +73,30 @@ describe("ToolGroupComponent", () => {
 				" ● Edited 1 file (demo.py)",
 				" ● Delegated 1 task (Scout)",
 				" ● Called 1 tool (mcp__docs__search) (ctrl+o to expand)",
+			]);
+		});
+
+		test("starts a new summary line when a kind repeats after another kind", () => {
+			const calls = [
+				member("bash", { command: "cmd1" }),
+				member("bash", { command: "cmd2" }),
+				member("bash", { command: "cmd3" }),
+				member("bash", { command: "cmd4" }),
+				member("bash", { command: "cmd5" }),
+				member("bash", { command: "cmd6" }),
+				member("bash", { command: "cmd7" }),
+				member("bash", { command: "cmd8" }),
+				member("edit", { path: "a.ts", edits: [] }),
+				member("edit", { path: "b.ts", edits: [] }),
+				member("bash", { command: "cmd9" }),
+				member("bash", { command: "cmd10" }),
+			];
+			for (const call of calls) finish(call);
+			expect(plain(group(...calls))).toEqual([
+				"",
+				" ● Ran 8 commands (cmd1 · cmd2 · cmd3 +5)",
+				" ● Edited 2 files (a.ts · b.ts)",
+				" ● Ran 2 commands (cmd9 · cmd10) (ctrl+o to expand)",
 			]);
 		});
 
